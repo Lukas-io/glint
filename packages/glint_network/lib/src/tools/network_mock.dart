@@ -186,6 +186,9 @@ FutureOr<CallToolResult> networkMock(CallToolRequest request) async {
       if (rule.url.startsWith('https:'))
         'Mocked, delayed and other-method responses on this URL carry no TLS certificate, so an app that checks '
             'response.certificate will reject them.',
+      if (!added.state.logging)
+        'HttpClient.enableTimelineLogging is false in the app: the mock works, but requests are not captured or '
+            'marked, so check hits, and an offline or lapsed rule fails every method on its URL.',
       if (added.sweepMs > slowSweepMs)
         'Finding the app\'s existing HttpClients walked its heap; the app may have frozen for about ${added.sweepMs}ms.',
       if (inFlight == null)
@@ -206,8 +209,10 @@ FutureOr<CallToolResult> networkMock(CallToolRequest request) async {
       'summary': 'Mock ${rule.id} is active: ${WarpRule.describe(added.rule)}. ${_ends(rule)}',
       'rule': ruleView(added.rule, MockEngine.instance.owner),
       'coverage': 'dart:io HTTP of the main isolate: ${added.state.clients} existing HttpClient(s) and those '
-          'made through HttpClient() from now on. Not covered: native SDK traffic, other isolates, WebSocket '
-          'frames. After a hot restart, requests sent before glint reinstalls the rule are not covered.',
+          'made through HttpClient() from now on, except one with its own findProxy made under another HttpOverrides '
+          '(its first write reaches the server). Requests inside HttpOverrides.runZoned fail instead of being mocked. '
+          'Not covered: native SDK traffic, other isolates, WebSocket frames, and requests sent after a hot restart '
+          'before glint reinstalls the rule.',
       if (warnings.isNotEmpty) 'warnings': warnings,
       'nextSteps': [
         'Trigger the request in the app, then network_unmock: check hits is above 0 before trusting the result',

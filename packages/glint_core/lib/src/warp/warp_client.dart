@@ -48,6 +48,9 @@ class WarpState {
   int get clients => json['clients'] as int? ?? 0;
   int count(String name) => ((json['counts'] as Map?)?[name] as int?) ?? 0;
 
+  /// Whether the app records its HTTP, without which nothing is captured or marked.
+  bool get logging => json['logging'] != false;
+
   /// Kind of the last error on a request passed through to the server.
   String? get passError => json['passError'] as String?;
 

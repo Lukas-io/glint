@@ -1,5 +1,5 @@
 /// Bumped when the in-app interceptor changes, so a newer glint can tell it meets an older install.
-const warpVersion = 4;
+const warpVersion = 5;
 
 /// The service extension the installed interceptor answers on.
 const warpExtension = 'ext.glint.warp';
@@ -43,7 +43,8 @@ const _installTemplate = r"""
   final flags = <String, bool>{'installed': false, 'skip': false, 'uncovered': false, 'creating': false, 'expect': false};
   final counts = <String, int>{'blocked': 0, 'unadopted': 0, 'zoned': 0, 'lapsed': 0, 'missed': 0, 'passFailed': 0, 'sweeps': 0, 'customClients': 0, 'overridesReplaced': 0};
   final skipHeaders = <String>{'host', 'connection', 'keep-alive', 'content-length', 'transfer-encoding', 'expect', 'te', 'proxy-connection', 'upgrade', 'accept-encoding'};
-  final box = <String, dynamic>{'server': null, 'scope': null, 'previous': null, 'hook': null, 'previousHook': null, 'timer': null, 'idle': 0, 'passError': null};
+  final box = <String, dynamic>{'server': null, 'scope': null, 'previous': null, 'hook': null, 'previousHook': null, 'timer': null, 'idle': 0, 'passError': null, 'ports': <int>[], 'next': 0};
+  final servers = <HttpServer>[];
 
   String keyOf(Uri u) {
     var host = u.host.toLowerCase();
@@ -131,8 +132,11 @@ const _installTemplate = r"""
         if (at.isNotEmpty) {
           final offline = at.any((r) => r['fault'] == 'offline' || r['expired'] == true);
           final name = offline ? 'glint-offline.invalid' : 'glint-mock.invalid';
-          final key = _HttpClientConnection.makeKey(uri.isScheme('https'), name, server.port);
-          client._connectionTargets.putIfAbsent(key, () => _ConnectionTarget(key, name, server.port, false, null, (Uri u, String? proxyHost, int? proxyPort) {
+          final ports = box['ports'] as List<int>;
+          box['next'] = (box['next'] + 1) % ports.length;
+          final port = ports[box['next']];
+          final key = _HttpClientConnection.makeKey(uri.isScheme('https'), name, port);
+          client._connectionTargets.putIfAbsent(key, () => _ConnectionTarget(key, name, port, false, null, (Uri u, String? proxyHost, int? proxyPort) {
             if (offline) {
               final method = profiledMethod(u);
               final rule = method == null ? null : ruleFor(u, method);
@@ -148,9 +152,9 @@ const _installTemplate = r"""
                 return Future<ConnectionTask<Socket>>.delayed(Duration(milliseconds: rule == null || lapsed ? 0 : rule['delayMs'] ?? 0), () => throw SocketException('glint mock ' + id.toString() + why, osError: const OSError('Network is unreachable', 51)));
               }
             }
-            return Socket.startConnect(InternetAddress.loopbackIPv4, server.port);
+            return Socket.startConnect(InternetAddress.loopbackIPv4, port);
           }));
-          return 'PROXY ' + name + ':' + server.port.toString();
+          return 'PROXY ' + name + ':' + port.toString();
         }
       }
       return original == null ? 'DIRECT' : original(uri);
@@ -248,7 +252,6 @@ const _installTemplate = r"""
     if (!flags['installed']!) return;
     flags['installed'] = false;
     (box['timer'] as Timer?)?.cancel();
-    final server = box['server'] as HttpServer?;
     for (final w in tracked) {
       final c = w.target;
       if (c == null) continue;
@@ -269,7 +272,10 @@ const _installTemplate = r"""
     box['hook'] = null;
     box['server'] = null;
     flags['uncovered'] = false;
-    server?.close(force: false);
+    for (final s in servers) {
+      s.close(force: false);
+    }
+    servers.clear();
   }
 
   void remove(List<String> ids, String reason, String? by) {
@@ -363,7 +369,7 @@ const _installTemplate = r"""
     final method = r.method;
     final uri = r.uri;
     final localPort = r.connectionInfo?.remotePort;
-    final serverPort = (box['server'] as HttpServer?)?.port ?? 0;
+    final serverPort = r.connectionInfo?.localPort ?? 0;
     final client = clientFor(uri, localPort);
     try {
       final upgrade = isWebSocket(r);
@@ -390,7 +396,7 @@ const _installTemplate = r"""
       final marker = rule['id'].toString() + ' ' + action;
       final forwarding = fault == null && status == null;
       if (!forwarding) await r.drain<void>();
-      await mark(uri, localPort, serverPort, marker);
+      if (HttpClient.enableTimelineLogging) await mark(uri, localPort, serverPort, marker);
       if (delay > 0) await Future<void>.delayed(Duration(milliseconds: delay));
       if (forwarding) {
         if (client == null || !isRead(method)) {
@@ -425,11 +431,15 @@ const _installTemplate = r"""
 
   Future<void> install() async {
     if (flags['installed']!) return;
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    server.serverHeader = null;
-    server.defaultResponseHeaders.clear();
-    server.listen(serve, onError: (e) {});
-    box['server'] = server;
+    for (var i = 0; i < 8; i++) {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0, backlog: 1024);
+      server.serverHeader = null;
+      server.defaultResponseHeaders.clear();
+      server.listen(serve, onError: (e) {});
+      servers.add(server);
+    }
+    box['ports'] = [for (final s in servers) s.port];
+    box['server'] = servers.first;
     flags['installed'] = true;
     takeOver();
     box['idle'] = 0;
@@ -506,6 +516,7 @@ const _installTemplate = r"""
         'clients': tracked.length,
         'counts': counts,
         'passError': box['passError'],
+        'logging': HttpClient.enableTimelineLogging,
         'gone': gone,
         'rules': [for (final r in rules.values) view(r)],
       }));

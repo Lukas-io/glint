@@ -36,6 +36,7 @@ when_to_use: You need to reach an error or loading state the backend will not pr
 - Another glint_network server's live rule on the same method and endpoint is not replaced (`mock_conflict`).
 - A request blocked because the app replaced `HttpOverrides` or ran in a zone never starts, so it is not in the captured history; the next reply counts it.
 - Use a test account for payments.
+- If the app sets `HttpClient.enableTimelineLogging` to false, mocks still work but nothing is captured or marked, and an offline or lapsed rule fails every method on its URL.
 
 ## Reading the result
 
