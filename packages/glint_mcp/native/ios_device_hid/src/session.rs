@@ -382,11 +382,16 @@ impl Session {
 /// Why the phone refused a screen session: a call in progress (CoreDevice 9022) or another viewer holding it.
 fn refused_stream(e: impl std::fmt::Debug) -> SessionError {
     let detail = format!("{e:?}");
-    if detail.contains("9022") || detail.contains("call is currently in progress") {
+    if has_code(&detail, "9022") || detail.contains("call is currently in progress") {
         err("callInProgress", format!("iOS refuses real touches while a phone or VoIP call is active: {detail}"))
     } else {
         err("deviceBusy", format!("the phone refused a screen session (another Device Hub may be viewing it): {detail}"))
     }
+}
+
+/// Whether `code` stands alone in `detail`, not as part of a UUID or a longer number.
+fn has_code(detail: &str, code: &str) -> bool {
+    detail.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').any(|word| word == code)
 }
 
 fn input(e: impl std::fmt::Debug) -> SessionError {
