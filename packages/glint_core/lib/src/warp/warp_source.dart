@@ -1,5 +1,5 @@
 /// Bumped when the in-app interceptor changes, so a newer glint can tell it meets an older install.
-const warpVersion = 5;
+const warpVersion = 6;
 
 /// The service extension the installed interceptor answers on.
 const warpExtension = 'ext.glint.warp';
@@ -40,10 +40,10 @@ const _installTemplate = r"""
   final wraps = Expando<Map<String, dynamic>>();
   final held = <Map<String, dynamic>>[];
   final marked = Expando<bool>();
-  final flags = <String, bool>{'installed': false, 'skip': false, 'uncovered': false, 'creating': false, 'expect': false};
-  final counts = <String, int>{'blocked': 0, 'unadopted': 0, 'zoned': 0, 'lapsed': 0, 'missed': 0, 'passFailed': 0, 'sweeps': 0, 'customClients': 0, 'overridesReplaced': 0};
+  final flags = <String, bool>{'installed': false, 'skip': false, 'uncovered': false, 'creating': false, 'inner': false, 'strict': false, 'sawClients': false};
+  final counts = <String, int>{'blocked': 0, 'unadopted': 0, 'zoned': 0, 'lapsed': 0, 'missed': 0, 'missedReads': 0, 'passFailed': 0, 'sweeps': 0, 'customClients': 0, 'overridesReplaced': 0};
   final skipHeaders = <String>{'host', 'connection', 'keep-alive', 'content-length', 'transfer-encoding', 'expect', 'te', 'proxy-connection', 'upgrade', 'accept-encoding'};
-  final box = <String, dynamic>{'server': null, 'scope': null, 'previous': null, 'hook': null, 'previousHook': null, 'timer': null, 'idle': 0, 'passError': null, 'ports': <int>[], 'next': 0};
+  final box = <String, dynamic>{'server': null, 'scope': null, 'previous': null, 'hook': null, 'previousHook': null, 'timer': null, 'idle': 0, 'passError': null, 'ports': <int>[], 'next': 0, 'expect': null, 'installing': null};
   final servers = <HttpServer>[];
 
   String keyOf(Uri u) {
@@ -104,27 +104,36 @@ const _installTemplate = r"""
   }
 
   void missed() {
-    if (!flags['expect']!) return;
-    flags['expect'] = false;
-    counts['missed'] = counts['missed']! + 1;
+    final kind = box['expect'] as String?;
+    if (kind == null) return;
+    box['expect'] = null;
+    counts[kind] = counts[kind]! + 1;
   }
+
+  String unreached() => counts['customClients']! > 0
+      ? 'your HttpOverrides returns its own HttpClient type, so glint cannot reach the client inside when it is made (call network_mock again to adopt the clients that exist then)'
+      : 'this HttpClient was made outside the HttpOverrides of glint and is not adopted yet';
 
   bool isWebSocket(HttpRequest r) => r.method == 'GET' && r.headers.value('upgrade')?.toLowerCase() == 'websocket';
 
   String proxyFromEnvironment(Uri uri, Map<String, String>? environment) {
-    if (!flags['skip']!) flags['expect'] = false;
-    if (!flags['skip']! && writesAt(uri)) refuse(uri, 'unadopted', 'this HttpClient was made outside the HttpOverrides of glint and is not adopted yet');
+    if (!flags['skip']!) {
+      box['expect'] = null;
+      if (writesAt(uri)) refuse(uri, 'unadopted', unreached());
+      if (rulesAt(uri).isNotEmpty) counts['missedReads'] = counts['missedReads']! + 1;
+    }
     final previous = box['previous'] as HttpOverrides?;
     return previous == null ? _HttpClient._findProxyFromEnvironment(uri, environment) : previous.findProxyFromEnvironment(uri, environment);
   }
 
   void adopt(_HttpClient c) {
     if (wraps[c] != null) return;
+    if (!identical(c._findProxy, HttpClient.findProxyFromEnvironment)) flags['strict'] = true;
     final state = <String, dynamic>{'original': c._findProxy};
     final weak = WeakReference<_HttpClient>(c);
     state['wrapper'] = (Uri uri) {
       final client = weak.target!;
-      if (!flags['skip']!) flags['expect'] = false;
+      if (!flags['skip']!) box['expect'] = null;
       final original = state['original'] as String Function(Uri)?;
       final server = box['server'] as HttpServer?;
       if (!flags['skip']! && server != null) {
@@ -177,8 +186,14 @@ const _installTemplate = r"""
   }
 
   HttpClient create(SecurityContext? context) {
-    if (flags['creating']!) return _HttpClient(context);
+    if (flags['creating']!) {
+      final inner = _HttpClient(context);
+      adopt(inner);
+      flags['inner'] = true;
+      return inner;
+    }
     flags['creating'] = true;
+    flags['inner'] = false;
     HttpClient client;
     try {
       final previous = box['previous'] as HttpOverrides?;
@@ -188,9 +203,9 @@ const _installTemplate = r"""
     }
     if (client is _HttpClient) {
       adopt(client);
-    } else {
+    } else if (!flags['inner']!) {
       counts['customClients'] = counts['customClients']! + 1;
-      flags['uncovered'] = true;
+      if (flags['strict']! || !flags['sawClients']!) flags['uncovered'] = true;
     }
     return client;
   }
@@ -212,7 +227,10 @@ const _installTemplate = r"""
       box['hook'] = (Uri uri) {
         if (uri.scheme == 'glint') {
           for (final c in Zone.current[#glintClients] as List) {
-            if (c is _HttpClient) adopt(c);
+            if (c is _HttpClient) {
+              adopt(c);
+              flags['sawClients'] = true;
+            }
           }
           rewrap();
           flags['uncovered'] = false;
@@ -225,16 +243,14 @@ const _installTemplate = r"""
         if (rulesAt(uri).isEmpty) return;
         if (flags['uncovered']! || !identical(HttpOverrides._global, box['scope'])) {
           flags['uncovered'] = true;
-          refuse(uri, 'blocked', 'the app replaced HttpOverrides, so glint cannot be sure it covers this client');
+          refuse(uri, 'blocked', counts['customClients']! > 0 ? unreached() : 'the app replaced HttpOverrides, so glint cannot be sure it covers this client');
         }
         if (!identical(HttpOverrides.current, box['scope'])) {
           refuse(uri, 'zoned', 'it ran inside HttpOverrides.runZoned or runWithHttpOverrides, where glint cannot verify the client');
         }
         rewrap();
-        if (writesAt(uri)) {
-          flags['expect'] = true;
-          scheduleMicrotask(missed);
-        }
+        box['expect'] = writesAt(uri) ? 'missed' : 'missedReads';
+        scheduleMicrotask(missed);
       };
       _httpConnectionHook = box['hook'] as void Function(Uri);
     }
@@ -306,8 +322,10 @@ const _installTemplate = r"""
       final q = await opening;
       q.followRedirects = false;
       q.headers.removeAll('user-agent');
+      q.headers.removeAll('accept-encoding');
       r.headers.forEach((name, values) {
-        if (skipHeaders.contains(name) && !(upgrade && (name == 'upgrade' || name == 'connection'))) return;
+        if (skipHeaders.contains(name) && name != 'host' && name != 'accept-encoding' && !(upgrade && (name == 'upgrade' || name == 'connection'))) return;
+        q.headers.removeAll(name);
         for (final v in values) {
           q.headers.add(name, v);
         }
@@ -429,8 +447,7 @@ const _installTemplate = r"""
     }
   }
 
-  Future<void> install() async {
-    if (flags['installed']!) return;
+  Future<void> bind() async {
     for (var i = 0; i < 8; i++) {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0, backlog: 1024);
       server.serverHeader = null;
@@ -443,6 +460,7 @@ const _installTemplate = r"""
     flags['installed'] = true;
     takeOver();
     box['idle'] = 0;
+    (box['timer'] as Timer?)?.cancel();
     box['timer'] = Timer.periodic(const Duration(seconds: 1), (t) {
       final expired = <String>[];
       for (final r in rules.values) {
@@ -462,6 +480,13 @@ const _installTemplate = r"""
         if (box['idle'] >= __LEASE__) restore();
       }
     });
+  }
+
+  Future<void> install() {
+    if (flags['installed']!) return Future<void>.value();
+    return (box['installing'] ??= bind().whenComplete(() {
+      box['installing'] = null;
+    })) as Future<void>;
   }
 
   Map<String, dynamic> view(Map<String, dynamic> r) => {
