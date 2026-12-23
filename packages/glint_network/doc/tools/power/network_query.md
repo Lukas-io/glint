@@ -34,7 +34,8 @@ session_attachments(session_id, pid, attached_at)
 http_requests(session_id, vm_id, isolate_id, method, url, host, path, status_code, reason_phrase,
               start_us, end_us, duration_us, request_size, response_size, content_type,
               request_headers_json, response_headers_json, redirects_json, has_error,
-              bodies_fetched, body_fetch_attempts)
+              bodies_fetched, body_fetch_attempts,
+              request_removed, response_removed)
 http_bodies(session_id, vm_id, which, bytes, size, blob_id)  -- bytes is null when blob_id is set
 body_blobs(id, hash, size, searchable, bytes)                -- each distinct body once
 body_search(content)                                         -- FTS5; rowid = body_blobs.id

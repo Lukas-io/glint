@@ -38,6 +38,8 @@ const List<String> initialSchema = [
     has_error             INTEGER NOT NULL DEFAULT 0,
     bodies_fetched        INTEGER NOT NULL DEFAULT 0,
     body_fetch_attempts   INTEGER NOT NULL DEFAULT 0,
+    request_removed       INTEGER NOT NULL DEFAULT 0,
+    response_removed      INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (session_id, vm_id),
     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
   )
@@ -500,6 +502,8 @@ const List<String> migrationV13toV14 = [
 /// v15: each distinct body stored once, indexed once; triggers drop a blob with its last reference so cascades and older processes clean up too.
 const List<String> migrationV14toV15 = [
   'ALTER TABLE http_bodies ADD COLUMN blob_id INTEGER',
+  'ALTER TABLE http_requests ADD COLUMN request_removed INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE http_requests ADD COLUMN response_removed INTEGER NOT NULL DEFAULT 0',
   ...migrationV14toV15Objects,
 ];
 

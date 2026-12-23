@@ -105,7 +105,7 @@ class DbCapManager {
 
     if (evicted.bodies > 0 || evicted.logs > 0 || _worthVacuum(cap)) compact();
     var sessionsDropped = 0;
-    if (vacuumError == null && _dao.dbUsedBytes() > cap) {
+    if (_dao.dbUsedBytes() > cap) {
       final dropped = _dao.transaction(() => _dropSessions(cap, protected));
       dropped.forEach(PlaintextIndex.instance.forget);
       sessionsDropped = dropped.length;

@@ -303,8 +303,7 @@ class CapturesDao {
       '  has_error=excluded.has_error, '
       '  redirects_json=COALESCE(excluded.redirects_json, redirects_json), '
       '  bodies_fetched=CASE WHEN end_us IS NULL AND excluded.end_us IS NOT NULL THEN 0 ELSE bodies_fetched END, '
-      '  body_fetch_attempts=CASE WHEN end_us IS NULL AND excluded.end_us IS NOT NULL '
-      '    THEN MIN(body_fetch_attempts, 0) ELSE body_fetch_attempts END',
+      '  body_fetch_attempts=CASE WHEN end_us IS NULL AND excluded.end_us IS NOT NULL THEN 0 ELSE body_fetch_attempts END',
       [
         sessionId,
         r.id,
@@ -334,21 +333,22 @@ class CapturesDao {
   Set<String> storeBodies(int sessionId, HttpProfileRequest r, {bool searchable = true}) => transaction(() {
         final request = r.request?.hasError == true ? null : r.request?.headers;
         final response = r.response?.hasError == true ? null : r.response?.headers;
-        final shared = {
-          for (final (which, bytes, headers) in [
-            ('request', r.requestBody, request),
-            ('response', r.responseBody, response),
-          ])
-            if (bytes != null && bytes.isNotEmpty)
-              if (_writeBody(sessionId, r.id, which, bytes,
-                  searchable: searchable && _indexable(bytes, _firstHeader(headers, 'content-type'))))
-                which,
-        };
-        _db.execute(
-          'UPDATE http_requests SET bodies_fetched=1, body_fetch_attempts=MAX(body_fetch_attempts, 0) '
-          'WHERE session_id=? AND vm_id=?',
-          [sessionId, r.id],
-        );
+        final shared = <String>{};
+        for (final (which, bytes, headers) in [
+          ('request', r.requestBody, request),
+          ('response', r.responseBody, response),
+        ]) {
+          if (bytes == null || bytes.isEmpty) continue;
+          if (_writeBody(sessionId, r.id, which, bytes,
+              searchable: searchable && _indexable(bytes, _firstHeader(headers, 'content-type')))) {
+            shared.add(which);
+          }
+          _db.execute(
+            'UPDATE http_requests SET ${removedColumn(which)}=0 WHERE session_id=? AND vm_id=?',
+            [sessionId, r.id],
+          );
+        }
+        _db.execute('UPDATE http_requests SET bodies_fetched=1 WHERE session_id=? AND vm_id=?', [sessionId, r.id]);
         return shared;
       });
 
@@ -547,14 +547,15 @@ class CapturesDao {
     ];
   }
 
-  /// How many requests in a session have no stored body yet (bodies_fetched=0).
+  /// How many requests in a session have a body that was never stored or was removed.
   /// Used to qualify search's "everything is indexed" claim (#100): body text
   /// is only searchable once persisted, so unpersisted bodies mean a
   /// response-content miss cannot be treated as a definite absence.
   int countUnpersistedBodies(int sessionId) {
     final r = _db.select(
       'SELECT COUNT(*) AS n FROM http_requests '
-      'WHERE session_id=? AND bodies_fetched=0',
+      'WHERE session_id=? AND (bodies_fetched=0 OR request_removed IN ($evictedBody, $purgedBody) '
+      'OR response_removed IN ($evictedBody, $purgedBody))',
       [sessionId],
     );
     return r.first['n'] as int;
@@ -570,11 +571,10 @@ class CapturesDao {
     );
   }
 
-  /// Records a failed or empty backfill attempt so [pendingBodyFetches] stops re-polling it; a removed body keeps its reason and leaves the queue.
+  /// Records a failed or empty backfill attempt so [pendingBodyFetches] eventually stops re-polling it.
   void bumpBodyFetchAttempt(int sessionId, String vmId) {
     _db.execute(
-      'UPDATE http_requests SET bodies_fetched = CASE WHEN body_fetch_attempts < 0 THEN 1 ELSE bodies_fetched END, '
-      'body_fetch_attempts = CASE WHEN body_fetch_attempts < 0 THEN body_fetch_attempts ELSE body_fetch_attempts + 1 END '
+      'UPDATE http_requests SET body_fetch_attempts = body_fetch_attempts + 1 '
       'WHERE session_id=? AND vm_id=?',
       [sessionId, vmId],
     );
@@ -1916,7 +1916,7 @@ class CapturesDao {
         );
       });
 
-  /// How many requests matching the purge filters have indexed body text but no stored body.
+  /// How many requests matching the purge filters have indexed text for a side whose body is not stored.
   int countPurgeableText({int? sessionId, int? olderThanMs}) => _indexedTextWithoutBody(sessionId, olderThanMs).length;
 
   sql.ResultSet _indexedTextWithoutBody(int? sessionId, int? olderThanMs) {
@@ -1931,13 +1931,13 @@ class CapturesDao {
           'WHERE r.session_id = m.session_id AND r.vm_id = m.vm_id AND r.start_us < ?)');
       params.add(olderThanMs * 1000);
     }
+    String leftover(String which) => "(s.content_$which <> '' AND NOT EXISTS (SELECT 1 FROM http_bodies b "
+        "WHERE b.session_id = m.session_id AND b.vm_id = m.vm_id AND b.which = '$which'))";
     return _db.select(
-      "SELECT m.session_id AS session_id, m.vm_id AS vm_id, s.content_request <> '' AS has_request, "
-      "s.content_response <> '' AS has_response "
+      'SELECT m.session_id AS session_id, m.vm_id AS vm_id, ${leftover('request')} AS has_request, '
+      '${leftover('response')} AS has_response '
       'FROM http_search_map m JOIN http_search s ON s.rowid = m.rowid '
-      "WHERE (s.content_request <> '' OR s.content_response <> '') "
-      'AND NOT EXISTS (SELECT 1 FROM http_bodies b WHERE b.session_id = m.session_id AND b.vm_id = m.vm_id)'
-      '$filters',
+      'WHERE (${leftover('request')} OR ${leftover('response')})$filters',
       params,
     );
   }
@@ -1945,14 +1945,22 @@ class CapturesDao {
   /// Records that the given sides of each request were removed for [reason] and blanks that indexed text, keeping the URL.
   void _forgetBodies(Map<(int, String), Set<String>> requests, int reason) {
     for (final MapEntry(key: (sid, vmId), value: sides) in requests.entries) {
-      final mask = sides.fold(0, (bits, which) => bits | 3 << removalShift(which));
-      final marks = sides.fold(0, (bits, which) => bits | reason << removalShift(which));
-      _db.execute(
-        'UPDATE http_requests SET bodies_fetched=0, '
-        'body_fetch_attempts=-((MAX(-body_fetch_attempts, 0) & ~?) | ?) WHERE session_id=? AND vm_id=?',
-        [mask, marks, sid, vmId],
-      );
+      for (final which in const ['request', 'response']) {
+        if (sides.contains(which)) continue;
+        _db.execute(
+          'UPDATE http_requests SET ${removedColumn(which)}=$noBody WHERE session_id=? AND vm_id=? '
+          'AND ${removedColumn(which)}=0 AND bodies_fetched=1 AND end_us IS NOT NULL AND NOT EXISTS '
+          '(SELECT 1 FROM http_bodies h WHERE h.session_id=http_requests.session_id '
+          'AND h.vm_id=http_requests.vm_id AND h.which=?)',
+          [sid, vmId, which],
+        );
+      }
+      _db.execute('UPDATE http_requests SET bodies_fetched=0 WHERE session_id=? AND vm_id=?', [sid, vmId]);
       for (final which in sides) {
+        _db.execute(
+          'UPDATE http_requests SET ${removedColumn(which)}=? WHERE session_id=? AND vm_id=?',
+          [reason, sid, vmId],
+        );
         _blankIndexedText(sid, vmId, which);
       }
     }

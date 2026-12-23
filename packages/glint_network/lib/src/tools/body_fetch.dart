@@ -202,7 +202,7 @@ Future<RawBodyFetch> _fetchRawBodyBytes(
     if (indexed != null && dbRow != null) {
       return (bytes: indexed, mimeType: storedContentType(dbRow, which), source: searchIndexSource, error: null);
     }
-    if (((dbRow?['body_fetch_attempts'] as int?) ?? 0) < 0) {
+    if (((dbRow?[removedColumn(which)] as int?) ?? 0) != 0) {
       return (bytes: null, mimeType: null, source: 'live-db-fallback', error: null);
     }
     return (

@@ -1,11 +1,14 @@
-/// Why a stored body was removed; kept per side as two bits each of a negative `body_fetch_attempts`, which older builds read as `unavailable`.
+/// Per side in `http_requests.request_removed` and `response_removed`: 0 nothing recorded, else why the body is not there.
 const int evictedBody = 1;
 
 /// Removed by `bodies_purge`.
 const int purgedBody = 2;
 
-/// Bit position of [which] inside the negated marker.
-int removalShift(String which) => which == 'request' ? 0 : 2;
+/// The completed exchange had no body on this side, noted before the other side's removal unfetches the row.
+const int noBody = 3;
+
+/// The `http_requests` column for [which].
+String removedColumn(String which) => which == 'request' ? 'request_removed' : 'response_removed';
 
 /// Merged into a tool reply as `bodyStatus`: `stored`, `empty`, `pending`, `evicted`, `purged` or `unavailable` (not stored, cause unknown); [settled] means no process still captures the session.
 Map<String, Object?> bodyStatusFor({
@@ -21,7 +24,8 @@ Map<String, Object?> bodyStatusFor({
   final attempts = row['body_fetch_attempts'] as int? ?? 0;
 
   if (size == 0) return const {'bodyStatus': 'empty'};
-  final removed = attempts < 0 ? (-attempts >> removalShift(which)) & 3 : 0;
+  final removed = row[removedColumn(which)] as int? ?? 0;
+  if (removed == noBody) return const {'bodyStatus': 'empty'};
   if (removed == evictedBody) {
     return const {
       'bodyStatus': 'evicted',
@@ -36,7 +40,6 @@ Map<String, Object?> bodyStatusFor({
       'nextStep': 'Reproduce the request to capture it again.',
     };
   }
-  if (attempts < 0 && (size == null || size < 0)) return const {'bodyStatus': 'empty'};
   final bodiless = row['method'] == 'HEAD' || row['status_code'] == 304;
   if (fetched && (bodiless || size == null || size < 0)) return const {'bodyStatus': 'empty'};
   if (!fetched && attempts == 0 && !settled) return const {'bodyStatus': 'pending'};

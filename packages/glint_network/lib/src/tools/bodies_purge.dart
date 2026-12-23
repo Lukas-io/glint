@@ -63,7 +63,7 @@ FutureOr<CallToolResult> bodiesPurge(CallToolRequest request) async {
         'summary': nothing
             ? 'DRY-RUN — nothing to purge matching filters.'
             : 'DRY-RUN — would purge $rowCount body BLOB(s) totaling $totalMb MB. Cannot be undone.'
-                '${textOnly > 0 ? ' Also removes indexed text left for $textOnly request(s) with no stored body.' : ''}'
+                '${textOnly > 0 ? ' Also removes indexed text left for $textOnly request(s) where that body is not stored.' : ''}'
                 '${backups.isNotEmpty ? ' Also deletes the backup(s) holding these sessions: ${backups.join(', ')}.' : ''}',
         'dryRun': true,
         'sessionId': sessionId,
@@ -95,7 +95,7 @@ FutureOr<CallToolResult> bodiesPurge(CallToolRequest request) async {
           ? 'No bodies matched filters — nothing purged.'
               '${backups.isNotEmpty ? ' Deleted the backup(s) holding matching requests: ${backups.join(', ')}.' : ''}'
           : 'Purged $purged body BLOB(s) (~$totalMb MB). Metadata in http_requests is preserved.'
-              '${textPurged > 0 ? ' Removed indexed text for $textPurged request(s) with no stored body.' : ''}',
+              '${textPurged > 0 ? ' Removed indexed text for $textPurged request(s) where that body is not stored.' : ''}',
       'purgedBodies': purged,
       'purgedBytes': totalBytes,
       'purgedTextOnly': textPurged,
