@@ -1742,10 +1742,13 @@ class CapturesDao {
     final phrase = matchExpr.substring(matchExpr.indexOf('"'));
     final copies =
         onePerBody ? ", MAX(r.start_us) AS newest_us, COUNT(DISTINCT h.session_id || ':' || h.vm_id) AS copies" : '';
+    final inSession = sessionId == null
+        ? ''
+        : ' AND rowid IN (SELECT blob_id FROM http_bodies WHERE session_id = ? AND blob_id IS NOT NULL)';
     return _db.select(
       'WITH hits AS MATERIALIZED (SELECT rowid AS blob, '
       "snippet(body_search, 0, '«', '»', '…', 12) AS snippet, bm25(body_search) AS rank "
-      'FROM body_search WHERE body_search MATCH ?) '
+      'FROM body_search WHERE body_search MATCH ?$inSession) '
       'SELECT h.session_id AS session_id, h.vm_id AS vm_id, $columns, hits.snippet AS snippet, hits.rank AS rank$copies '
       'FROM hits JOIN http_bodies h ON h.blob_id = hits.blob '
       'JOIN http_requests r ON r.session_id = h.session_id AND r.vm_id = h.vm_id '
@@ -1757,6 +1760,7 @@ class CapturesDao {
       ' ORDER BY $orderBy LIMIT ?',
       [
         phrase,
+        if (sessionId != null) sessionId,
         if (sessionId != null) sessionId,
         if (isolateId != null && isolateId.isNotEmpty) isolateId,
         if (side) which,
@@ -1947,9 +1951,11 @@ class CapturesDao {
     for (final MapEntry(key: (sid, vmId), value: sides) in requests.entries) {
       for (final which in const ['request', 'response']) {
         if (sides.contains(which)) continue;
+        final bodiless = which == 'response' ? " OR method='HEAD' OR status_code IN (204, 304)" : '';
         _db.execute(
           'UPDATE http_requests SET ${removedColumn(which)}=$noBody WHERE session_id=? AND vm_id=? '
-          'AND ${removedColumn(which)}=0 AND bodies_fetched=1 AND end_us IS NOT NULL AND NOT EXISTS '
+          'AND ${removedColumn(which)}=0 AND bodies_fetched=1 AND end_us IS NOT NULL '
+          'AND (COALESCE(${which}_size, 0) <= 0$bodiless) AND NOT EXISTS '
           '(SELECT 1 FROM http_bodies h WHERE h.session_id=http_requests.session_id '
           'AND h.vm_id=http_requests.vm_id AND h.which=?)',
           [sid, vmId, which],

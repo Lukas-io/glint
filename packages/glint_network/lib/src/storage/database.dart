@@ -60,7 +60,7 @@ class CapturesDatabase {
         db.execute('PRAGMA busy_timeout = 5000');
         db.execute('PRAGMA foreign_keys = ON');
         _enableWal(db);
-        _backupBeforeMigration(db, dir);
+        if (_storedVersion(db) != currentVersion) _backupBeforeMigration(db, dir);
         _pruneStaleBackups(dir);
         try {
           _migrate(db);
@@ -68,8 +68,7 @@ class CapturesDatabase {
           db.close();
           rethrow;
         }
-        db.execute('INSERT OR REPLACE INTO server_processes(pid, started_at) VALUES (?,?)',
-            [pid, DateTime.now().millisecondsSinceEpoch]);
+        _register(db);
 
         if (dataDir == null && dir != candidates.first) {
           stderr.writeln(
@@ -91,6 +90,25 @@ class CapturesDatabase {
       'Pass --data-dir <writable path> or set GLINT_NETWORK_DATA_DIR.',
     );
   }
+
+  /// Records this process as one that reads shared bodies; skipped without waiting while another process holds the write lock.
+  void register() {
+    if (!isEphemeral) _register(_db);
+  }
+
+  static void _register(sql.Database db) {
+    db.execute('PRAGMA busy_timeout = 0');
+    try {
+      db.execute('INSERT OR IGNORE INTO server_processes(pid, started_at) VALUES (?,?)',
+          [pid, DateTime.now().millisecondsSinceEpoch]);
+    } on sql.SqliteException catch (e) {
+      if (!isBusy(e)) rethrow;
+    } finally {
+      db.execute('PRAGMA busy_timeout = 5000');
+    }
+  }
+
+  static bool isBusy(sql.SqliteException e) => e.resultCode == 5 || e.resultCode == 6;
 
   /// How long the automatic pre-migration backup is kept.
   static const backupRetention = Duration(days: 14);
@@ -239,11 +257,21 @@ class CapturesDatabase {
     }
   }
 
+  /// Short enough that the MCP host is still waiting for the handshake.
+  static const _migrationLockWait = Duration(seconds: 25);
+
   /// Each step reads the version inside an IMMEDIATE transaction, so server processes starting together on one DB apply it once instead of racing.
   static void _migrate(sql.Database db) {
+    if (_storedVersion(db) == currentVersion) return;
+    final deadline = DateTime.now().add(_migrationLockWait);
     db.execute('CREATE TABLE IF NOT EXISTS _meta (key TEXT PRIMARY KEY, value TEXT)');
     while (true) {
-      db.execute('BEGIN IMMEDIATE');
+      try {
+        db.execute('BEGIN IMMEDIATE');
+      } on sql.SqliteException catch (e) {
+        if (!isBusy(e) || DateTime.now().isAfter(deadline)) rethrow;
+        continue;
+      }
       try {
         final row = db.select("SELECT value FROM _meta WHERE key='schema_version'");
         final version = row.isEmpty ? 0 : int.tryParse(row.first['value'] as String? ?? '0') ?? 0;

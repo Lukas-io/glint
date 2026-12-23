@@ -262,17 +262,7 @@ class CaptureWriter {
             // backfill (which never ran for empty-body / given-up requests).
             // Only on isNew — the backfill's later full index (url + body
             // text) must not be clobbered by re-delivered updates.
-            _dao.transaction(() {
-              final isNew = _dao.upsertHttpRequest(sid, req, isolateId: iso.id);
-              if (searchOn && isNew) {
-                _dao.indexForSearch(
-                  sessionId: sid,
-                  vmId: req.id,
-                  isolateId: iso.id,
-                  url: req.uri.toString(),
-                );
-              }
-            });
+            _storeRequest(sid, req, iso.id, searchOn: searchOn);
             if (alertsOn) _detector.forHttpRequest(sid, req);
           } on sql.SqliteException catch (e) {
             retry = _canRetry(e);
@@ -294,6 +284,22 @@ class CaptureWriter {
           'CaptureWriter _pollHttp(${iso.id}) failed: $e\n$st',
         );
       }
+    }
+  }
+
+  /// The row and its URL index land together, so a locked database retries both; a lasting index error keeps the row.
+  void _storeRequest(int sid, HttpProfileRequest req, String isolateId, {required bool searchOn}) {
+    try {
+      _dao.transaction(() {
+        final isNew = _dao.upsertHttpRequest(sid, req, isolateId: isolateId);
+        if (searchOn && isNew) {
+          _dao.indexForSearch(sessionId: sid, vmId: req.id, isolateId: isolateId, url: req.uri.toString());
+        }
+      });
+    } on sql.SqliteException catch (e) {
+      if (_canRetry(e)) rethrow;
+      _dao.upsertHttpRequest(sid, req, isolateId: isolateId);
+      io.stderr.writeln('CaptureWriter: stored request ${req.id} without indexing it: ${e.message}');
     }
   }
 
@@ -435,7 +441,8 @@ class CaptureWriter {
       }
     } on sql.SqliteException catch (e) {
       _reportStoreFailure(entry.vmId, e);
-      return !_canRetry(e);
+      if (_canRetry(e)) return false;
+      _dao.bumpBodyFetchAttempt(sid, entry.vmId);
     } catch (_) {
       _dao.bumpBodyFetchAttempt(sid, entry.vmId);
     }

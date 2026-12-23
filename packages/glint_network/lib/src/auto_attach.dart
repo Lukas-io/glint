@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io' as io;
 
 import 'state/session.dart';
+import 'tools/error_kind.dart';
 import 'tools/network_attach.dart' show appSessionIdentity, performAttach;
 import 'vm/dtd_probe.dart';
 import 'util/network_env.dart';
@@ -259,6 +260,7 @@ class AutoAttacher {
           defaultDtdUri: defaultDtdUri,
         );
         if (result['error'] != null) {
+          if (result['errorKind'] == ErrorKind.timeout.wire && result['retryable'] == true) _seenUris.remove(uri);
           io.stderr.writeln(
             'glint_network: auto-attach skipped $uri — '
             '${result['error']}',

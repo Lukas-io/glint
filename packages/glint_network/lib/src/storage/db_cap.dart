@@ -111,6 +111,17 @@ class DbCapManager {
       sessionsDropped = dropped.length;
       if (sessionsDropped > 0) compact();
     }
+    if (_dao.dbUsedBytes() > cap) {
+      final more = _evictAnything(cap, protected);
+      evicted = (
+        bodies: evicted.bodies + more.bodies,
+        logs: evicted.logs + more.logs,
+        sessions: evicted.sessions,
+        heldBack: false,
+      );
+      sessionsDropped += more.sessions;
+      if (more.bodies > 0 || more.logs > 0 || more.sessions > 0) compact();
+    }
 
     final size = _dao.dbSizeBytes();
     final result = EvictionResult(
@@ -244,6 +255,43 @@ class DbCapManager {
       need -= bySession[id] ?? 0;
     }
     return dropped;
+  }
+
+  /// The last resort when the shares are kept and the file is still over: unattached bodies, then logs, then sessions.
+  ({int bodies, int logs, int sessions}) _evictAnything(int cap, Set<int> protected) {
+    int over() => _dao.dbUsedBytes() - cap * 9 ~/ 10;
+    bool fits() => _dao.dbUsedBytes() <= cap;
+
+    final bodies = _dao.evictOldestBodies(targetBytes: over(), protectedSessionIds: protected);
+    bodies.sessions.forEach(PlaintextIndex.instance.forget);
+    if (bodies.dropped > 0) _dao.scrubSearchIndexes();
+
+    var logs = 0;
+    final history = _dao.evictableLogSize(protectedSessionIds: protected);
+    if (!fits() && history.bytes > 0) {
+      logs = _dao.evictOldestLogs(
+        maxRows: (over() * history.rows / history.bytes).ceil(),
+        protectedSessionIds: protected,
+      );
+    }
+
+    var sessions = 0;
+    while (!fits()) {
+      final bySession = _dao.metadataBytesBySession();
+      var need = over();
+      var dropped = 0;
+      for (final id in _dao.sessionIdsOldestFirst(protectedSessionIds: protected)) {
+        if (need <= 0) break;
+        if (!_dao.deleteSession(id)) continue;
+        PlaintextIndex.instance.forget(id);
+        need -= bySession[id] ?? 0;
+        dropped++;
+      }
+      if (dropped == 0) break;
+      sessions += dropped;
+      _dao.scrubSearchIndexes();
+    }
+    return (bodies: bodies.dropped, logs: logs, sessions: sessions);
   }
 
   void _record(Map<String, Object?> eviction) {

@@ -29,6 +29,7 @@ import 'package:glint_network/src/update/update_check.dart';
 import 'package:glint_network/src/version.dart';
 import 'package:glint_network/src/vm/dtd_discovery.dart';
 import 'package:path/path.dart' as p;
+import 'package:sqlite3/sqlite3.dart' as sql;
 import 'package:glint_network/src/util/network_env.dart';
 import 'package:glint_network/src/util/legacy_install.dart';
 
@@ -254,6 +255,12 @@ Future<void> _runMain(List<String> args) async {
     // sqlite3 native errors throw their own types; corrupt DB throws on
     // first PRAGMA. Whatever the source, surface a clean error + exit
     // code 70 (EX_SOFTWARE) instead of crashing with a raw Dart stack.
+    if (e is sql.SqliteException && CapturesDatabase.isBusy(e)) {
+      io.stderr
+          .writeln('glint_network: captures.db is busy in another process; start again in a minute. (${e.message})');
+      io.exitCode = 75; // EX_TEMPFAIL
+      return;
+    }
     io.stderr.writeln(
       'glint_network: database open failed ($e). The DB may be '
       'corrupted or running a migration this binary version doesn\'t '

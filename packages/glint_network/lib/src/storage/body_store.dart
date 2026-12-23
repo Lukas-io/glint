@@ -56,6 +56,7 @@ class BodyStore {
     _busy = true;
     final path = CapturesDatabase.instance.path;
     try {
+      CapturesDatabase.instance.register();
       if (await _noOlderServer(path)) await _convert(path);
     } catch (e) {
       status = 'conversion failed, retrying later: $e';
