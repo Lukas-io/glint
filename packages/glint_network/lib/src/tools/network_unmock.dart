@@ -22,6 +22,8 @@ final networkUnmockTool = Tool(
   ),
 );
 
+String _endpoints(List<Map<String, Object?>> rules) => [for (final r in rules) '${r['method']} ${r['url']}'].join(', ');
+
 FutureOr<CallToolResult> networkUnmock(CallToolRequest request) async {
   final args = request.arguments ?? const <String, Object?>{};
   final id = (args['id'] as String?)?.trim();
@@ -68,9 +70,8 @@ FutureOr<CallToolResult> networkUnmock(CallToolRequest request) async {
       'scope': scope.toBlock(),
       'summary': result.removed.isEmpty
           ? 'No mocks were set; the app already talks to the real network.'
-          : remaining == 0
-              ? 'Removed ${result.removed.length} mock(s); the app\'s own network settings are restored.'
-              : 'Removed ${result.removed.length} mock(s); $remaining still active.',
+          : 'Removed ${result.removed.length} mock(s). These reach the real server again: '
+              '${_endpoints(result.removed)}. ${remaining == 0 ? 'The app\'s own network settings are restored.' : '$remaining still active.'}',
       'removed': views(result.removed),
       'remaining': remaining,
       'nextSteps': const ['Trigger the request in the app again to see the real response'],

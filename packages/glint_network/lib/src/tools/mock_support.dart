@@ -77,4 +77,7 @@ Map<String, Object?> ruleView(Map<String, Object?> wire, String owner) => {
       'rule': WarpRule.describe(wire),
       'hits': wire['hits'] ?? 0,
       if (wire['owner'] != owner) 'owner': 'another glint_network server',
+      if (wire['expired'] == true)
+        'state': 'lapsed: its glint stopped renewing it, so matching requests fail unsent until it is removed or '
+            'the ${warpBlockSeconds ~/ 60} minute limit passes',
     };

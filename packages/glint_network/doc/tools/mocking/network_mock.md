@@ -20,12 +20,17 @@ when_to_use: You need to reach an error or loading state the backend will not pr
 
 ## Safety
 
-- A matching write never reaches the server while the rule exists. There is no count after which it is let through.
+- While glint is connected, a matching write from the main isolate over dart:io is answered or failed inside the app and not sent. There is no count after which it is let through.
 - A delay without an answer on a write is refused with `write_not_forwarded`.
-- The app holds each rule on a 15 second lease that glint renews. If glint crashes, the app drops the rule itself.
+- The app holds each rule on a 15 second lease that glint renews. If glint is lost (crash, sleeping computer, dropped connection), reads go to the server again and matching writes fail unsent for 10 more minutes. Then the rule is gone. Restarting the app clears it at once.
 - Detach and exit remove the rules and restore the app's own HTTP settings.
 - After a hot restart the rules are reinstalled. Requests sent before that, writes included, are not covered; the next reply says so.
-- If the app replaces `HttpOverrides`, matching requests fail until glint takes over again.
+- A client made under another `HttpOverrides` is blocked from sending matching requests until glint adopts it, a few seconds. One that also sets its own `findProxy` is not covered for those seconds.
+- An app that runs inside `HttpOverrides.runZoned` or `runWithHttpOverrides` gets a clear error for matching requests instead of the mock.
+- If the app replaces `HttpOverrides.global`, matching requests fail until glint takes over again.
+- WebSocket upgrades pass through, even on a mocked URL.
+- On https, `response.certificate` is null for a mocked response, so an app that pins through it rejects the mock.
+- Use a test account for payments.
 
 ## Reading the result
 

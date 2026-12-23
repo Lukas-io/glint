@@ -14,10 +14,13 @@ final networkMockTool = Tool(
   name: 'network_mock',
   description: 'Make ONE exact endpoint of the running debug app fail, delay or answer with your content, to '
       'reach error and loading states or prove a fix. No app code, proxy or certificate. Give `url`, `method` and '
-      'one of: `status` (with `body` or `json`), `fault`, or `delayMs` alone (GET/HEAD only). A matching POST, '
-      'PUT, PATCH, DELETE or OPTIONS never reaches the real server while the rule exists; other requests are '
-      'untouched. The rule lasts until network_unmock, detach or exit. Only dart:io HTTP in the main isolate is '
-      'covered: native SDK traffic is not.',
+      'one of: `status` (with `body` or `json`), `fault`, or `delayMs` alone (GET/HEAD only). While the rule is '
+      'active, a matching POST, PUT, PATCH, DELETE or OPTIONS from the main isolate over dart:io is answered or '
+      'failed inside the app and not sent. NOT covered, so these reach the real server: requests sent before '
+      'glint reinstalls the rule after a hot restart; other isolates; native SDKs; a client that sets its own '
+      'findProxy and was made under another HttpOverrides, for up to a few seconds; anything after '
+      'network_unmock, detach or exit; and if glint is lost, reads after 15 seconds and writes after failing '
+      'unsent for ${warpBlockSeconds ~/ 60} more minutes. Use a test account for payments. An app that runs inside HttpOverrides.runZoned gets failures instead of the mock.',
   inputSchema: Schema.object(
     properties: {
       'url': Schema.string(
@@ -49,6 +52,10 @@ final networkMockTool = Tool(
   ),
 );
 
+final _headerName = RegExp(r"^[!#$%&'*+.^_`|~0-9a-z-]+$");
+final _headerValue = RegExp(r'^[\t\x20-\x7e]*$');
+const _framingHeaders = {'content-length', 'transfer-encoding', 'connection'};
+
 ({WarpRule? rule, CallToolResult? error}) _parse(Map<String, Object?> args) {
   CallToolResult fail(String why, [ErrorKind kind = ErrorKind.badArgument, List<String>? nextSteps]) =>
       errorResult(why, kind: kind, extra: {
@@ -77,6 +84,13 @@ final networkMockTool = Tool(
     if (args['headers'] case final Map<Object?, Object?> given)
       for (final e in given.entries) '${e.key}'.toLowerCase(): '${e.value}',
   };
+  for (final MapEntry(key: name, :value) in headers.entries) {
+    if (!_headerName.hasMatch(name)) return bad('`headers` name "$name" is not a valid HTTP header name.');
+    if (_framingHeaders.contains(name)) return bad('`headers` cannot set "$name"; glint sets it to match the body.');
+    if (!_headerValue.hasMatch(value)) {
+      return bad('`headers` value of "$name" may only hold printable ASCII, without line breaks.');
+    }
+  }
   final text = args['json'] != null ? jsonEncode(args['json']) : args['body'] as String?;
   final body = text == null ? null : utf8.encode(text);
   var status = args['status'] as int?;
@@ -132,6 +146,16 @@ final networkMockTool = Tool(
   );
 }
 
+/// When the rule stops applying, and what a matching request does then.
+String _ends(WarpRule rule) {
+  const manual = 'It ends on network_unmock, detach or exit, after which requests reach the real server.';
+  final lapse = warpIsRead(rule.method)
+      ? 'If glint loses contact for ${warpLeaseSeconds}s of app running time the app drops it.'
+      : 'If glint loses contact, matching requests fail unsent after ${warpLeaseSeconds}s, and ${warpBlockSeconds ~/ 60} '
+          'minutes later the app drops the rule and they reach the real server.';
+  return '$manual $lapse';
+}
+
 bool _isJson(String text) {
   try {
     jsonDecode(text);
@@ -155,10 +179,14 @@ FutureOr<CallToolResult> networkMock(CallToolRequest request) async {
     final isolates = session.vm.httpProfilingIsolates.length;
     final inFlight = added.inFlight;
     final warnings = [
+      if (added.replaced.isNotEmpty) 'Replaced your earlier rule ${added.replaced.join(', ')} on this endpoint.',
+      if (rule.url.startsWith('https:'))
+        'Mocked and delayed responses carry no TLS certificate, so an app that checks response.certificate '
+            'will reject them.',
       if (inFlight == null)
         'Could not check for requests already under way; one sent just before this rule may reach the real server.'
       else if (inFlight > 0)
-        '$inFlight matching request(s) were already under way and are NOT covered: they reach the real server.',
+        '$inFlight matching request(s) may already be under way; those are NOT covered and reach the real server.',
       if (isolates > 1)
         '${isolates - 1} other isolate(s) of this app also make HTTP; their requests are NOT covered and reach the real server.',
       if (added.state.count('customClients') > 0)
@@ -170,16 +198,15 @@ FutureOr<CallToolResult> networkMock(CallToolRequest request) async {
     ];
     return jsonResult({
       'scope': scope.toBlock(),
-      'summary': 'Mock ${rule.id} is active: ${WarpRule.describe(added.rule)}.'
-          '${rule.reachesServer ? '' : ' Matching requests do not reach the real server.'}',
+      'summary': 'Mock ${rule.id} is active: ${WarpRule.describe(added.rule)}. ${_ends(rule)}',
       'rule': ruleView(added.rule, MockEngine.instance.owner),
       'coverage': 'dart:io HTTP of the main isolate: ${added.state.clients} existing HttpClient(s) and those '
           'made through HttpClient() from now on. Not covered: native SDK traffic, other isolates, WebSocket '
           'frames. After a hot restart, requests sent before glint reinstalls the rule are not covered.',
       if (warnings.isNotEmpty) 'warnings': warnings,
       'nextSteps': [
-        'Trigger the request in the app, then network_list: it is marked mocked:"${rule.id} ..."',
-        'network_unmock: list active mocks and their hits',
+        'Trigger the request in the app, then network_unmock: check hits is above 0 before trusting the result',
+        'network_list marks the exchange mocked:"${rule.id} ..."',
         'network_unmock id:"${rule.id}" when done',
       ],
     }, scopeSessionId: scope.sessionId, scopeNote: scope.note);
