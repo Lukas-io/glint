@@ -78,8 +78,12 @@ class CaptureWriter {
 
   bool get isRunning => _timer != null;
 
+  /// Counts starts, so a stop still finishing never clears the capture that replaced it.
+  int _generation = 0;
+
   void start(VmClient vm, int sessionId) {
-    stop();
+    unawaited(_stopPolling());
+    _generation++;
     _vm = vm;
     _sessionId = sessionId;
     _lastCursorPerIsolate.clear();
@@ -107,11 +111,8 @@ class CaptureWriter {
   /// the DB first (bounded) so a session that ends mid-exchange does not strand
   /// its payloads — the writer is otherwise the only thing that persists bodies.
   Future<void> stop({bool flush = false}) async {
-    _timer?.cancel();
-    _timer = null;
-    final added = _isolatesAdded;
-    _isolatesAdded = null;
-    await added?.cancel();
+    final generation = _generation;
+    await _stopPolling();
     if (flush) {
       try {
         await flushPendingBodies();
@@ -119,10 +120,19 @@ class CaptureWriter {
         // best-effort: the VM may already be gone (app exited)
       }
     }
+    if (generation != _generation) return;
     _vm = null;
     _sessionId = null;
     _lastCursorPerIsolate.clear();
     _ticksSinceRescan = 0;
+  }
+
+  Future<void> _stopPolling() async {
+    _timer?.cancel();
+    _timer = null;
+    final added = _isolatesAdded;
+    _isolatesAdded = null;
+    await added?.cancel();
   }
 
   /// Drains every pending body to the DB now, ignoring the backfill grace
