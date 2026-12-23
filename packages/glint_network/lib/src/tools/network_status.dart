@@ -18,7 +18,6 @@ import '../vm/dtd_probe.dart';
 import 'network_attach.dart' as attach_helper;
 import '../util/suggest.dart';
 import 'result.dart';
-import '../util/legacy_install.dart';
 
 /// Per-session entry for `network_status.attached[]`. Carries structured
 /// capability health (issue #17) so socket/log degradation shows up as a
@@ -305,11 +304,6 @@ FutureOr<CallToolResult> networkStatus(
     if (cont != null) {
       out['continuation'] = cont;
     }
-  }
-
-  final legacyNotice = legacyUse.notice;
-  if (legacyNotice != null) {
-    out['warnings'] = [legacyNotice, ...?(out['warnings'] as List?)?.cast<String>()];
   }
 
   out['nextSteps'] = _suggestNextSteps(registry, session, out);

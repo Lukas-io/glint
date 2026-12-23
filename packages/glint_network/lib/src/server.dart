@@ -64,10 +64,33 @@ import 'tools/ws_list.dart';
 import 'util/network_env.dart';
 import 'util/legacy_install.dart';
 
-/// A notice the agent passes to the user while this install still uses the flutter_network_mcp names.
-String _legacyInstructions() {
-  final notice = legacyUse.notice;
-  return notice == null ? '' : 'TELL THE USER, once and early: $notice\n\n';
+/// What a server started through a retired name says about itself.
+const String _retiredMessage = 'flutter_network_mcp is retired. This server was started with old names, '
+    'so nothing is captured until they are renamed. Earlier captures are safe.';
+
+/// Completes the handshake for a retired name and only says what to rename; it records nothing and opens no database.
+base class LegacyNameServer extends MCPServer with ToolsSupport {
+  LegacyNameServer.fromStreamChannel(super.channel, {required LegacyUse use})
+      : super.fromStreamChannel(
+          implementation: Implementation(name: 'glint_network', version: packageVersion),
+          instructions: 'TELL THE USER: $_retiredMessage ${use.detail} ${use.steps.join(' ')}',
+        ) {
+    registerTool(
+      Tool(
+        name: 'network_status',
+        description: 'This server was started with a retired name. Call to get the exact renames.',
+        inputSchema: Schema.object(),
+      ),
+      (_) => errorResult(
+        _retiredMessage,
+        kind: ErrorKind.legacyName,
+        extra: {'detail': use.detail, 'nextSteps': use.steps},
+      ),
+    );
+  }
+
+  factory LegacyNameServer.stdio({required LegacyUse use}) =>
+      LegacyNameServer.fromStreamChannel(stdioChannel(input: io.stdin, output: io.stdout), use: use);
 }
 
 /// MCP server exposing Flutter DevTools data via DTD + VM service, with
@@ -82,8 +105,7 @@ base class FlutterNetworkMcpServer extends MCPServer with ToolsSupport, Resource
             name: 'glint_network',
             version: packageVersion,
           ),
-          instructions: '${_legacyInstructions()}'
-              'Read HTTP, sockets, and logs from a running Flutter/Dart app, '
+          instructions: 'Read HTTP, sockets, and logs from a running Flutter/Dart app, '
               'live or from history. Start with network_status; it reports '
               'what is reachable and its nextSteps tell you what to call next. '
               'Per-tool guides and the response contract are available as MCP '

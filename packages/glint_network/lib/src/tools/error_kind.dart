@@ -39,6 +39,9 @@ enum ErrorKind {
   /// The session is still capturing, here or in another server process sharing the DB. Recovery: detach it first.
   sessionInUse('session_in_use'),
 
+  /// The server was started through a retired flutter_network_mcp name. Recovery: rename it in the MCP config.
+  legacyName('legacy_name'),
+
   /// An unexpected failure with no more specific classification.
   internal('internal');
 
