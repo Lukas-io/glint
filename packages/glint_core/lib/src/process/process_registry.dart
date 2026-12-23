@@ -216,6 +216,7 @@ class ProcessRegistry {
   final List<RegExp> orphanSignatures = [
     RegExp(r'^\S*/\.glint/bin/glint-\S*( |$)'),
     RegExp(r'^\S*/simctl io \S+ recordVideo .*/glint-captures/'),
+    RegExp(r'^\S*/simctl io \S+ recordVideo .*/runs/\d{8}-\d{6}-\d+/[^/]+/\.raw-\d+\.mp4$'),
     RegExp(r'^\S*/native/\S+/(debug|release)/glint-(iossim|devicehid|webcam)\S*( |$)'),
     RegExp(r'^\S*/(\.build|target)/(debug|release)/glint-(iossim|devicehid|webcam)\S*( |$)'),
     RegExp(r'xcodebuild test-without-building -xctestrun \S*/\.glint/xctest/'),

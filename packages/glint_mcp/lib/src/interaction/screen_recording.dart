@@ -38,6 +38,9 @@ while (waitpid($child, 1) == 0) {
 exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
 ''';
 
+  /// How long [stop] waits before it reports the recorder as still writing.
+  static const stopLimit = Duration(seconds: 30);
+
   /// The command that records [udid] into [path].
   static List<String> command(String udid, String path) =>
       ['-e', _wrapper, '--', 'xcrun', 'simctl', 'io', udid, 'recordVideo', '--codec=h264', '--force', path];
@@ -96,13 +99,13 @@ exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
   Future<String> stop() async {
     _process.kill(ProcessSignal.sigint);
     try {
-      await _process.exitCode.timeout(const Duration(seconds: 30));
+      await _process.exitCode.timeout(stopLimit);
     } on TimeoutException {
       throw BackendToolError(
         backend: _label,
         command: 'simctl io recordVideo (stop)',
         exitCode: -1,
-        stderr: 'the recorder is still writing $path after 30 s; it is left to finish',
+        stderr: 'the recorder is still writing $path after ${stopLimit.inSeconds} s; it is left to finish',
       );
     }
     final video = File(path);

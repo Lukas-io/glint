@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import '../../../interaction.dart';
 import '../../../observability.dart';
@@ -102,7 +103,7 @@ class RunRecorder {
   static const _tick = Duration(seconds: 5);
   static const _clockJump = Duration(seconds: 3);
   static const _renderLimit = Duration(minutes: 10);
-  static const _restartLimit = Duration(seconds: 20);
+  static final _restartLimit = SimctlRecording.stopLimit + const Duration(seconds: 15);
 
   final String root;
   final Map<String, String> _environment;
@@ -219,7 +220,7 @@ class RunRecorder {
     } on CallAbandoned {
       rethrow;
     } on Object catch (e) {
-      return 'not recording this call: ${redactSecrets('$e')}';
+      return 'not recording this call: ${e is TimeoutException ? 'the recorder is still busy' : redactSecrets('$e')}';
     }
   }
 
@@ -228,10 +229,12 @@ class RunRecorder {
         if (rec.slept(_clockJump) case final slept?) await _endAfterSleep(rec, slept);
         final live = rec.live;
         if (live != null && !live.dead && DateTime.now().difference(live.segment.from) < rotateAfter) return null;
-        await _endSegment(rec);
-        final error = await _startSegment(rec);
-        if (error != null) rec.flow.incomplete ??= 'the recording could not restart';
-        return error;
+        return CallProgress.during('restarting the flow recording', key: 'restart_recording', () async {
+          await _endSegment(rec);
+          final error = await _startSegment(rec);
+          if (error != null) rec.flow.incomplete ??= 'the recording could not restart';
+          return error;
+        });
       });
 
   /// Adds a finished call, its touches and any new app errors to the current flow.
@@ -501,8 +504,10 @@ class RunRecorder {
     try {
       await Zone.root.run(live.recording.stop);
     } on Object {
-      rec.flow.incomplete ??= 'a recording was lost';
-      rec.flow.segments.remove(live.segment);
+      if (!await _finishedLate(live)) {
+        rec.flow.incomplete ??= 'a recording was lost';
+        rec.flow.segments.remove(live.segment);
+      }
     }
     if (why != null) {
       _add(
@@ -512,6 +517,16 @@ class RunRecorder {
     }
     _noteErrors(rec);
     _save(rec);
+  }
+
+  /// Waits out a recorder that outlived the stop limit, so its file is not dropped half written.
+  static Future<bool> _finishedLate(_Live live) async {
+    try {
+      await live.recording.exited.timeout(HelperStop.finalise.grace);
+    } on TimeoutException {
+      return false;
+    }
+    return _length(live.segment.path) > 0;
   }
 
   void _watch(_DeviceRecorder rec) {
@@ -550,7 +565,10 @@ class RunRecorder {
       rec.feed = feed;
       rec.errorSeq = 0;
     }
-    for (final e in feed.all.where((e) => e.seq > rec.errorSeq)) {
+    final errors = feed.all.where(
+      (e) => e.seq > rec.errorSeq && e.library != 'screen' && !e.lastSeen.isBefore(rec.flow.startedAt),
+    );
+    for (final e in errors) {
       _add(
         rec,
         RunEvent(
@@ -772,7 +790,7 @@ class RunRecorder {
       for (final c in clips)
         if (c.state != ClipState.rendering && (c.path != null || c.raw.isNotEmpty)) c,
     ];
-    for (final clip in finished.take(finished.length - 1)) {
+    for (final clip in finished.take(math.max(0, finished.length - 1))) {
       if (total <= maxBytes) return;
       final files = [if (clip.path case final path?) path, ...clip.raw];
       total -= files.fold<int>(0, (n, path) => n + _length(path));
