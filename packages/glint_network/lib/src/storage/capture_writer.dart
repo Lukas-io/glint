@@ -249,6 +249,7 @@ class CaptureWriter {
           iso.id,
           updatedSince: _lastCursorPerIsolate[iso.id],
         );
+        var retry = false;
         for (final req in profile.requests) {
           // D10 (audit phase-6): per-request try/catch so a single poisoned
           // request cannot drop the rest of the batch — and, crucially, the
@@ -257,20 +258,28 @@ class CaptureWriter {
           // it forever.
           try {
             if (!_captureFilter.shouldCapture(req.uri)) continue;
-            final isNew = _dao.upsertHttpRequest(sid, req, isolateId: iso.id);
             // RC2: URL searchable from first sight, not only after the body
             // backfill (which never ran for empty-body / given-up requests).
             // Only on isNew — the backfill's later full index (url + body
             // text) must not be clobbered by re-delivered updates.
-            if (searchOn && isNew) {
-              _dao.indexForSearch(
-                sessionId: sid,
-                vmId: req.id,
-                isolateId: iso.id,
-                url: req.uri.toString(),
-              );
-            }
+            _dao.transaction(() {
+              final isNew = _dao.upsertHttpRequest(sid, req, isolateId: iso.id);
+              if (searchOn && isNew) {
+                _dao.indexForSearch(
+                  sessionId: sid,
+                  vmId: req.id,
+                  isolateId: iso.id,
+                  url: req.uri.toString(),
+                );
+              }
+            });
             if (alertsOn) _detector.forHttpRequest(sid, req);
+          } on sql.SqliteException catch (e) {
+            retry = _canRetry(e);
+            io.stderr.writeln(
+              'CaptureWriter: ${retry ? 'will retry' : 'skipped'} request ${req.id} on ${iso.id}: ${e.message}',
+            );
+            if (retry) break;
           } catch (e) {
             io.stderr.writeln(
               'CaptureWriter: skipped request ${req.id} on ${iso.id}: $e',
@@ -278,7 +287,7 @@ class CaptureWriter {
           }
         }
         // Cursor advances only after the batch is durably processed.
-        _lastCursorPerIsolate[iso.id] = profile.timestamp;
+        if (!retry) _lastCursorPerIsolate[iso.id] = profile.timestamp;
       } catch (e, st) {
         if ('$e'.contains('Collected')) _ticksSinceRescan = _rescanEveryNTicks;
         io.stderr.writeln(
@@ -414,6 +423,7 @@ class CaptureWriter {
             if (searchOn) _indexForSearch(sid, detail, isolateId: isolateId, skip: shared);
           });
         } catch (e) {
+          if (e is sql.SqliteException && _canRetry(e)) rethrow;
           _reportStoreFailure(entry.vmId, e);
           _dao.storeBodies(sid, detail, searchable: false);
         }
@@ -428,6 +438,9 @@ class CaptureWriter {
       if (!entry.isComplete) _dao.bumpBodyFetchAttempt(sid, entry.vmId);
     }
   }
+
+  /// Busy, locked, I/O and full-disk errors pass, so the same write is tried again instead of being skipped.
+  static bool _canRetry(sql.SqliteException e) => const {5, 6, 10, 13}.contains(e.resultCode);
 
   final Set<String> _storeFailures = {};
 

@@ -1964,15 +1964,6 @@ class CapturesDao {
     };
   }
 
-  /// Sessions a purge with these filters would take bodies or indexed text from.
-  Set<int> purgeTargetSessions({int? sessionId, int? olderThanMs}) {
-    final (where, params, _) = _bodyPurgeWhere(sessionId, olderThanMs);
-    return {
-      for (final r in _db.select('SELECT DISTINCT session_id FROM http_bodies$where', params)) r['session_id'] as int,
-      for (final r in _indexedTextWithoutBody(sessionId, olderThanMs)) r['session_id'] as int,
-    };
-  }
-
   (String, List<Object?>, bool) _bodyPurgeWhere(int? sessionId, int? olderThanMs) {
     final clauses = <String>[];
     final params = <Object?>[];
@@ -2181,9 +2172,15 @@ class CapturesDao {
     if (targetBytes <= 0) return (dropped: 0, bytesFreed: 0, sessions: const <int>{});
     return transaction(() {
       final refs = _bodyRefs();
-      var units = pickEvictions(evictableBodies(refs, protectedSessionIds), targetBytes);
-      if (units.fold(0, (sum, unit) => sum + unit.size) < targetBytes) {
-        units = pickEvictions(evictableBodies(refs, protectedSessionIds, keep: 0), targetBytes);
+      final units = pickEvictions(evictableBodies(refs, protectedSessionIds), targetBytes);
+      final missing = targetBytes - units.fold<int>(0, (sum, unit) => sum + unit.size);
+      if (missing > 0) {
+        final picked = {
+          for (final unit in units)
+            for (final ref in unit.refs) ref.rowid
+        };
+        final rest = refs.where((ref) => !picked.contains(ref.rowid));
+        units.addAll(pickEvictions(evictableBodies(rest, protectedSessionIds, keep: 0), missing));
       }
       final lost = <(int, String), Set<String>>{};
       var dropped = 0;

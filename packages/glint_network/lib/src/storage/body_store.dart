@@ -5,6 +5,7 @@ import 'dart:isolate';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart' as sql;
 
+import '../state/session.dart';
 import '../util/network_env.dart';
 import 'captures_db.dart';
 import 'database.dart';
@@ -20,7 +21,7 @@ class BodyStore {
   static const _interval = Duration(seconds: 60);
   static const _batchPause = Duration(milliseconds: 50);
   static const _batchesBetweenChecks = 50;
-  bool _backupFailed = false;
+  final _backupRetry = _Backoff(), _compactRetry = _Backoff();
 
   Timer? _first;
   Timer? _periodic;
@@ -45,6 +46,8 @@ class BodyStore {
     _first?.cancel();
     _periodic?.cancel();
     _sharedPath = null;
+    _backupRetry.clear();
+    _compactRetry.clear();
   }
 
   /// One pass: checks who has the database open, then converts whatever is still stored inline.
@@ -89,7 +92,7 @@ class BodyStore {
       await _compact(path, dao);
       return;
     }
-    if (first && (_backupFailed || !await _backUp(path) || !_stillOpen(path))) return;
+    if (first && (_backupRetry.waiting || !await _backUp(path) || !_stillOpen(path))) return;
     var after = 0;
     for (var batch = 1;; batch++) {
       if (!_stillOpen(path)) return;
@@ -106,14 +109,20 @@ class BodyStore {
     await _compact(path, dao);
   }
 
-  /// Shrinks the file once after the conversion, on another isolate.
+  /// Shrinks the file once after the conversion, on another isolate, and only while nothing captures into it.
   Future<void> _compact(String path, CapturesDao dao) async {
-    if (dao.bodiesCompacted) return;
+    if (dao.bodiesCompacted || _compactRetry.waiting) return;
+    if (SessionRegistry.instance.attached.isNotEmpty || dao.sessionsCapturedElsewhere().isNotEmpty) {
+      status = 'on; the file is compacted once nothing is capturing';
+      return;
+    }
     try {
       await _vacuum(path);
       if (_stillOpen(path)) CapturesDao().markBodiesCompacted();
+      status = 'on';
     } on sql.SqliteException catch (e) {
-      io.stderr.writeln('glint_network: bodies converted; VACUUM failed (${e.message}), retrying at the next pass.');
+      _compactRetry.fail();
+      io.stderr.writeln('glint_network: bodies converted; VACUUM failed (${e.message}), retrying later.');
     }
   }
 
@@ -137,14 +146,21 @@ class BodyStore {
     status = 'on; backing up before converting older rows';
     try {
       await _copy(path, partial);
-      if (!_stillOpen(path) || CapturesDao().purgeEpoch() != epoch) return false;
+      if (!_stillOpen(path) || CapturesDao().purgeEpoch() != epoch || !io.File(partial).existsSync()) return false;
       io.File(partial).renameSync(target);
+      _backupRetry.clear();
       return true;
     } catch (_) {
-      _backupFailed = true;
+      final discarded = !io.File(partial).existsSync() || !_stillOpen(path) || CapturesDao().purgeEpoch() != epoch;
+      if (discarded) return false;
+      _backupRetry.fail();
       rethrow;
     } finally {
-      if (io.File(partial).existsSync()) io.File(partial).deleteSync();
+      try {
+        io.File(partial).deleteSync();
+      } on io.FileSystemException {
+        // Already renamed or deleted by a purge.
+      }
     }
   }
 
@@ -153,7 +169,7 @@ class BodyStore {
   /// Copies [from] as a schema v14 database, with shared bodies put back inline, so the release before this one can open it.
   static Future<void> _copy(String from, String to) => Isolate.run(() {
         _onDatabase(from, (db) => db.execute("VACUUM INTO '${to.replaceAll("'", "''")}'"));
-        _onDatabase(to, (db) {
+        _onDatabase(to, mode: sql.OpenMode.readWrite, (db) {
           db.execute('BEGIN');
           db.execute('UPDATE http_bodies SET bytes=(SELECT b.bytes FROM body_blobs b WHERE b.id=http_bodies.blob_id), '
               'blob_id=NULL WHERE blob_id IS NOT NULL');
@@ -169,8 +185,9 @@ class BodyStore {
         db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
       }));
 
-  static void _onDatabase(String path, void Function(sql.Database) body) {
-    final db = sql.sqlite3.open(path);
+  static void _onDatabase(String path, void Function(sql.Database) body,
+      {sql.OpenMode mode = sql.OpenMode.readWriteCreate}) {
+    final db = sql.sqlite3.open(path, mode: mode);
     try {
       db.execute('PRAGMA busy_timeout = 5000');
       body(db);
@@ -184,6 +201,25 @@ class BodyStore {
     final fields = output?.trim().split('\n').last.split(RegExp(r'\s+')) ?? const [];
     final kilobytes = fields.length > 3 ? int.tryParse(fields[3]) : null;
     return kilobytes == null ? null : kilobytes * 1024;
+  }
+}
+
+/// Waits a minute after a failure and twice as long after each further one, up to an hour.
+class _Backoff {
+  static const _first = Duration(minutes: 1), _most = Duration(hours: 1);
+  Duration _next = _first;
+  DateTime? _until;
+
+  bool get waiting => _until != null && DateTime.now().isBefore(_until!);
+
+  void fail() {
+    _until = DateTime.now().add(_next);
+    _next = _next * 2 > _most ? _most : _next * 2;
+  }
+
+  void clear() {
+    _until = null;
+    _next = _first;
   }
 }
 

@@ -84,16 +84,32 @@ class DbCapManager {
       ..._dao.sessionsCapturedElsewhere(),
     };
 
-    final evicted = _dao.transaction(() => _evictRows(cap, protected));
+    var evicted = _dao.transaction(() => _evictRows(cap, protected));
+    if (evicted.heldBack && _dao.dbUsedBytes() > cap) {
+      final more = _dao.transaction(() => _evictRows(cap, protected, keepReserve: false));
+      evicted = (
+        bodies: evicted.bodies + more.bodies,
+        logs: evicted.logs + more.logs,
+        sessions: {...evicted.sessions, ...more.sessions},
+        heldBack: false,
+      );
+    }
     evicted.sessions.forEach(PlaintextIndex.instance.forget);
 
-    var vacuumError = _tryVacuum();
+    var vacuumRan = false;
+    String? vacuumError;
+    void compact() {
+      vacuumRan = true;
+      vacuumError = _tryVacuum();
+    }
+
+    if (evicted.bodies > 0 || evicted.logs > 0 || _worthVacuum(cap)) compact();
     var sessionsDropped = 0;
     if (vacuumError == null && _dao.dbUsedBytes() > cap) {
       final dropped = _dao.transaction(() => _dropSessions(cap, protected));
       dropped.forEach(PlaintextIndex.instance.forget);
       sessionsDropped = dropped.length;
-      if (sessionsDropped > 0) vacuumError = _tryVacuum();
+      if (sessionsDropped > 0) compact();
     }
 
     final size = _dao.dbSizeBytes();
@@ -112,9 +128,11 @@ class DbCapManager {
       );
     }
 
-    if (vacuumError == null) {
-      lastEviction?.remove('vacuumFailed');
-      lastEviction?.remove('nextStep');
+    lastEviction = _dao.lastEviction() ?? lastEviction;
+    if (vacuumRan && vacuumError == null && lastEviction?['vacuumFailed'] != null) {
+      _record({...lastEviction!}
+        ..remove('vacuumFailed')
+        ..remove('nextStep'));
     }
 
     final droppedAnything = evicted.bodies > 0 || evicted.logs > 0 || sessionsDropped > 0;
@@ -135,8 +153,7 @@ class DbCapManager {
         _warnedNothingEvictable = true;
         io.stderr.writeln(
           'glint_network: DB is ${_mb(size)}MB (> ${_mb(cap)}MB cap) but '
-          'nothing more can be evicted without taking live data or the history '
-          'each kind keeps. Detach to let it be reclaimed, or raise the cap.',
+          'nothing more can be evicted without taking live data. Detach to let it be reclaimed, or raise the cap.',
         );
       }
       return result;
@@ -165,31 +182,49 @@ class DbCapManager {
     };
   }
 
-  /// Bytes a kind over its [limit] should lose; unattached history always keeps a quarter of the limit, however much attached sessions hold.
-  static int _excess(int total, int history, int limit) =>
-      total <= limit ? 0 : math.max(0, math.min(total - limit * 9 ~/ 10, history - limit ~/ 4));
+  /// Bytes a kind over its [limit] should lose; unattached history keeps a quarter of the limit unless the cap cannot be met otherwise.
+  static int _excess(int total, int history, int limit, {bool keepReserve = true}) =>
+      total <= limit ? 0 : math.max(0, math.min(total - limit * 9 ~/ 10, history - (keepReserve ? limit ~/ 4 : 0)));
+
+  static bool _reserveHolds(int total, int history, int limit) =>
+      total > limit && history - limit ~/ 4 < total - limit * 9 ~/ 10;
+
+  /// A VACUUM rewrites the whole file, so it runs for free pages only when they are many or enough to get under the cap.
+  bool _worthVacuum(int cap) {
+    final size = _dao.dbSizeBytes(), used = _dao.dbUsedBytes();
+    return size - used > size ~/ 20 || (used <= cap && size > cap);
+  }
 
   /// Trims bodies and logs, each only when over its own share; sized from the pages in use so free pages are not evicted for twice.
-  ({int bodies, int logs, Set<int> sessions}) _evictRows(int cap, Set<int> protected) {
+  ({int bodies, int logs, Set<int> sessions, bool heldBack}) _evictRows(int cap, Set<int> protected,
+      {bool keepReserve = true}) {
     _dao.collectOrphanBlobs();
-    const none = (bodies: 0, logs: 0, sessions: <int>{});
+    const none = (bodies: 0, logs: 0, sessions: <int>{}, heldBack: false);
     if (_dao.dbUsedBytes() <= cap) return none;
     final used = _dao.usedByKind();
+    final bodiesLimit = cap * bodiesShare ~/ 100, logsLimit = cap * logsShare ~/ 100;
 
     final stored = _dao.storedBodyBytes(protected);
     final overhead = (used.bodies / math.max(1, stored.all)).clamp(1.0, 3.0);
-    final bodiesNeed = _excess(used.bodies, (stored.history * overhead).round(), cap * bodiesShare ~/ 100);
+    final bodyHistory = (stored.history * overhead).round();
+    final bodiesNeed = _excess(used.bodies, bodyHistory, bodiesLimit, keepReserve: keepReserve);
     final bodies = _dao.evictOldestBodies(targetBytes: (bodiesNeed / overhead).ceil(), protectedSessionIds: protected);
 
     final history = _dao.evictableLogSize(protectedSessionIds: protected);
-    final logsNeed = _excess(used.logs, history.bytes, cap * logsShare ~/ 100);
+    final logsNeed = _excess(used.logs, history.bytes, logsLimit, keepReserve: keepReserve);
     final logs = logsNeed == 0
         ? 0
         : _dao.evictOldestLogs(
             maxRows: (logsNeed * history.rows / math.max(1, history.bytes)).ceil(),
             protectedSessionIds: protected,
           );
-    return (bodies: bodies.dropped, logs: logs, sessions: bodies.sessions);
+    return (
+      bodies: bodies.dropped,
+      logs: logs,
+      sessions: bodies.sessions,
+      heldBack:
+          _reserveHolds(used.bodies, bodyHistory, bodiesLimit) || _reserveHolds(used.logs, history.bytes, logsLimit),
+    );
   }
 
   /// Drops whole oldest sessions only while request metadata is over its share.
@@ -200,6 +235,7 @@ class DbCapManager {
       bySession.values.fold(0, (sum, n) => sum + n),
       evictable.fold(0, (sum, id) => sum + (bySession[id] ?? 0)),
       cap * metadataShare ~/ 100,
+      keepReserve: false,
     );
     final dropped = <int>[];
     for (final id in evictable) {

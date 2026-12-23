@@ -100,20 +100,24 @@ class CapturesDatabase {
   /// Upgrades from this version only add objects; the body conversion takes its own backup later, off the startup path.
   static const _additiveOnlyFrom = 14;
 
-  /// Names of the backups that hold rows of any of [sessions]; one that cannot be read counts as holding them.
-  List<String> backupsHolding(Set<int> sessions) {
-    if (isEphemeral || sessions.isEmpty) return const [];
+  /// The backups holding requests a purge with these filters would remove, or the session itself.
+  List<String> backupsHolding({int? sessionId, int? olderThanMs}) {
+    if (isEphemeral) return const [];
     return [
       for (final f in File(path).parent.listSync())
-        if (f is File && _backupName.hasMatch(p.basename(f.path)) && _holds(f.path, sessions)) p.basename(f.path),
+        if (f is File && _backupName.hasMatch(p.basename(f.path)) && _holds(f.path, sessionId, olderThanMs))
+          p.basename(f.path),
     ];
   }
 
-  static bool _holds(String backup, Set<int> sessions) {
+  static bool _holds(String backup, int? sessionId, int? olderThanMs) {
+    final query = olderThanMs == null
+        ? 'SELECT 1 FROM sessions WHERE id = ?1 LIMIT 1'
+        : 'SELECT 1 FROM http_requests WHERE start_us < ?2 AND (?1 IS NULL OR session_id = ?1) LIMIT 1';
     try {
       final db = sql.sqlite3.open(backup, mode: sql.OpenMode.readOnly);
       try {
-        return db.select('SELECT 1 FROM sessions WHERE id IN (${sessions.join(',')}) LIMIT 1').isNotEmpty;
+        return db.select(query, [sessionId, if (olderThanMs != null) olderThanMs * 1000]).isNotEmpty;
       } finally {
         db.close();
       }

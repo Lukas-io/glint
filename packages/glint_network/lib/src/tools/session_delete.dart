@@ -7,6 +7,7 @@ import '../state/session.dart';
 import '../storage/captures_db.dart';
 import '../storage/database.dart';
 import '../storage/plaintext_index.dart';
+import 'bodies_purge.dart' show scrubRemovedText;
 import 'error_kind.dart';
 import 'result.dart';
 
@@ -88,7 +89,7 @@ FutureOr<CallToolResult> sessionDelete(CallToolRequest request) async {
   final wsCount = row['websocket_count'] as int? ?? 0;
   final note = row['note'] as String?;
 
-  final backups = CapturesDatabase.instance.backupsHolding({id});
+  final backups = CapturesDatabase.instance.backupsHolding(sessionId: id);
 
   if (!confirm) {
     return jsonResult({
@@ -121,10 +122,8 @@ FutureOr<CallToolResult> sessionDelete(CallToolRequest request) async {
   }
   final deleted = dao.deleteSession(id);
   PlaintextIndex.instance.forget(id);
-  if (deleted) {
-    dao.scrubSearchIndexes();
-    CapturesDatabase.instance.deleteBackups(backups);
-  }
+  if (deleted) CapturesDatabase.instance.deleteBackups(backups);
+  final scrubWarning = deleted ? scrubRemovedText(dao, sessionId: id) : null;
 
   return jsonResult({
     'summary': 'Deleted session $id (${appName ?? "unnamed"}) — '
@@ -134,8 +133,9 @@ FutureOr<CallToolResult> sessionDelete(CallToolRequest request) async {
     'sessionId': id,
     if (appName != null) 'appName': appName,
     'counts': {'http': httpCount, 'sockets': socketCount, 'logs': logCount},
-    'warnings': const [
+    'warnings': [
       'Disk space is NOT reclaimed yet — run db_vacuum to compact the file.',
+      if (scrubWarning != null) scrubWarning,
     ],
     'nextSteps': const [
       'db_vacuum — reclaim disk space after the delete',

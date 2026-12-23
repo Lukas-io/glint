@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dart_mcp/server.dart';
+import 'package:sqlite3/sqlite3.dart' show SqliteException;
 
 import '../state/session.dart';
 import '../storage/captures_db.dart';
@@ -54,9 +55,8 @@ FutureOr<CallToolResult> bodiesPurge(CallToolRequest request) async {
     final totalBytes = counts['totalBytes'] ?? 0;
     final totalMb = (totalBytes / (1024 * 1024)).toStringAsFixed(2);
     final textOnly = dao.countPurgeableText(sessionId: sessionId, olderThanMs: olderThanMs);
-    final nothing = rowCount == 0 && textOnly == 0;
-    final targets = dao.purgeTargetSessions(sessionId: sessionId, olderThanMs: olderThanMs);
-    final backups = CapturesDatabase.instance.backupsHolding(targets);
+    final backups = CapturesDatabase.instance.backupsHolding(sessionId: sessionId, olderThanMs: olderThanMs);
+    final nothing = rowCount == 0 && textOnly == 0 && backups.isEmpty;
 
     if (!confirm) {
       return jsonResult({
@@ -83,10 +83,8 @@ FutureOr<CallToolResult> bodiesPurge(CallToolRequest request) async {
 
     final (:purged, :textPurged, :sessions) = dao.purgeBodies(sessionId: sessionId, olderThanMs: olderThanMs);
     sessions.forEach(PlaintextIndex.instance.forget);
-    if (!nothing) {
-      dao.scrubSearchIndexes();
-      CapturesDatabase.instance.deleteBackups(backups);
-    }
+    if (backups.isNotEmpty || purged > 0 || textPurged > 0) CapturesDatabase.instance.deleteBackups(backups);
+    final scrubWarning = scrubRemovedText(dao, sessionId: sessionId, olderThanMs: olderThanMs);
     final elsewhere = sessions.isEmpty ? const <int>{} : dao.sessionsCapturedElsewhere();
     final capturing = [
       for (final sid in sessions)
@@ -95,6 +93,7 @@ FutureOr<CallToolResult> bodiesPurge(CallToolRequest request) async {
     return jsonResult({
       'summary': purged == 0 && textPurged == 0
           ? 'No bodies matched filters — nothing purged.'
+              '${backups.isNotEmpty ? ' Deleted the backup(s) holding matching requests: ${backups.join(', ')}.' : ''}'
           : 'Purged $purged body BLOB(s) (~$totalMb MB). Metadata in http_requests is preserved.'
               '${textPurged > 0 ? ' Removed indexed text for $textPurged request(s) with no stored body.' : ''}',
       'purgedBodies': purged,
@@ -106,6 +105,7 @@ FutureOr<CallToolResult> bodiesPurge(CallToolRequest request) async {
       if (sessions.isNotEmpty) 'purgedSessions': sessions.toList()..sort(),
       'warnings': [
         'Disk space is NOT reclaimed yet — run db_vacuum to compact the file.',
+        if (scrubWarning != null) scrubWarning,
         if (capturing.isNotEmpty)
           'Session(s) ${capturing.join(', ')} are still capturing: bodies the '
               'app still holds in its HTTP profile are fetched again. Detach '
@@ -124,5 +124,17 @@ FutureOr<CallToolResult> bodiesPurge(CallToolRequest request) async {
         'db_stats — confirm DB health',
       ],
     });
+  }
+}
+
+/// Takes removed words out of the search index pages; returns a warning, with the retry, when that fails.
+String? scrubRemovedText(CapturesDao dao, {int? sessionId, int? olderThanMs}) {
+  try {
+    dao.scrubSearchIndexes();
+    return null;
+  } on SqliteException catch (e) {
+    final filter = [if (sessionId != null) 'sessionId:$sessionId', if (olderThanMs != null) 'olderThanMs:$olderThanMs'];
+    return 'The rows are gone, but removed words may remain in the search index pages (${e.message}). '
+        'Retry with bodies_purge ${filter.join(' ')} confirm:true.';
   }
 }
