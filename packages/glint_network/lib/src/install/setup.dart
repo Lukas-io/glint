@@ -212,7 +212,7 @@ bool _hasMcpEntry(Map<String, Object?> json, String key) {
   return servers.containsKey(key);
 }
 
-/// One report per MCP entry in [config] that still uses a retired name; it names what to change and never prints a value.
+/// One report per MCP entry in [config] that still uses a retired name; it never prints a value that could be a secret.
 List<String> retiredEntries(String path, Map<String, Object?> config) {
   final projects = config['projects'];
   return [
@@ -249,7 +249,7 @@ List<String> _renameSteps(String name, Map<dynamic, dynamic> entry, Object? curr
   if (!oldEntryName && newCommand == null && targets.isEmpty && oldEnv.isEmpty && oldInArgs.isEmpty) {
     return const [];
   }
-  if (oldEntryName && current is Map) return [_mergeStep(entry, current)];
+  if (oldEntryName && current is Map) return _mergeSteps(entry, current);
   return [
     if (oldEntryName) 'rename the entry to "glint-network"',
     if (newCommand != null) 'set "command" to "$newCommand"',
@@ -265,38 +265,90 @@ List<String> _renameSteps(String name, Map<dynamic, dynamic> entry, Object? curr
   ];
 }
 
+/// Settings whose values are safe to print, with what choosing between two values means.
+const Map<String, String> _comparableSettings = {
+  'DATA_DIR': 'each folder has its own capture history, and only the chosen one is shown',
+  'NO_PERSIST': 'true keeps captures in memory only, anything else saves them to disk',
+  'AUTO_ATTACH': 'these apps are attached to automatically',
+  'AUTO_ATTACH_DENY': 'these apps are never attached automatically',
+  'CAPABILITIES': 'only these tool groups are on',
+  'DISABLE': 'these tool groups are off',
+};
+
+/// Settings that change what is kept or shown even when only the "glint-network" entry sets them.
+const Set<String> _checkedBothWays = {'DATA_DIR', 'NO_PERSIST'};
+
 /// What to do with the old entry when a "glint-network" one already sits beside it.
-String _mergeStep(Map<dynamic, dynamic> old, Map<dynamic, dynamic> current) {
-  String renamed(String env) => _isLegacyEnvName(env) ? currentEnvName(env) : env;
-  final missing = [
-    ..._flags(old).difference(_flags(current)),
-    ..._allEnvNames(old).map(renamed).toSet().difference(_allEnvNames(current).map(renamed).toSet()),
+List<String> _mergeSteps(Map<dynamic, dynamic> old, Map<dynamic, dynamic> current) {
+  final before = _settings(old);
+  final after = _settings(current);
+  final steps = [
+    for (final key in {...before.keys, ...after.keys})
+      if (before[key] != after[key] && (before.containsKey(key) || _checkedBothWays.contains(key)))
+        _difference(key, before[key], after[key]),
   ];
-  return missing.isEmpty
-      ? 'delete this entry; "glint-network" already has its settings'
-      : 'move ${missing.join(', ')} to the "glint-network" entry, then delete this entry';
+  return steps.isEmpty
+      ? ['delete this entry; "glint-network" already has the same settings']
+      : [...steps, 'then delete this entry'];
+}
+
+String _difference(String key, String? before, String? after) {
+  final meaning = _comparableSettings[key];
+  String shown(String? value) => value == null
+      ? 'the default'
+      : meaning == null
+          ? 'a value not shown here'
+          : '"$value"';
+  final name = '$envPrefix$key';
+  final note = meaning == null ? '' : ' ($meaning)';
+  return after == null
+      ? 'move $name, set to ${shown(before)}, to the "glint-network" entry$note'
+      : '$name differs: this entry has ${shown(before)}, "glint-network" has ${shown(after)}$note; '
+          'keep the one you want in "glint-network"';
+}
+
+/// Each setting an entry gives, by variable name without its prefix; a flag wins over env, as it does at startup.
+Map<String, String> _settings(Map<dynamic, dynamic> entry) {
+  final env = entry['env'] is Map ? entry['env'] as Map : const {};
+  final words = _isWrapper(entry) ? _words(entry) : _args(entry);
+  final variables = <String, String>{
+    for (final pair in env.entries) '${pair.key}': '${pair.value}',
+    for (final word in words)
+      if (RegExp(r'^([A-Z][A-Z0-9_]*)=(.*)$').firstMatch(word) case final match?) match.group(1)!: match.group(2)!,
+  };
+  final settings = <String, String>{
+    for (final prefix in [legacyEnvPrefix, envPrefix])
+      for (final variable in variables.entries)
+        if (variable.key.startsWith(prefix)) variable.key.substring(prefix.length): variable.value,
+  };
+  for (var i = 0; i < words.length; i++) {
+    if (!words[i].startsWith('--')) continue;
+    final equals = words[i].indexOf('=');
+    final flag = words[i].substring(2, equals < 0 ? null : equals);
+    final next = i + 1 < words.length && !words[i + 1].startsWith('-') ? words[i + 1] : null;
+    final value = equals < 0 ? next ?? 'true' : words[i].substring(equals + 1);
+    if (flag == 'no-auto-discover-dtd') {
+      settings['AUTO_DISCOVER_DTD'] = 'false';
+    } else {
+      settings[flag.toUpperCase().replaceAll('-', '_')] = value;
+    }
+  }
+  if (settings.remove('NO_PERSIST')?.toLowerCase() == 'true') settings['NO_PERSIST'] = 'true';
+  return settings;
 }
 
 List<String> _args(Map<dynamic, dynamic> entry) =>
     entry['args'] is List ? (entry['args'] as List).map((a) => '$a').toList() : const [];
 
-/// The args split into words, so a `sh -c` or `cmd /c` script is read too.
-List<String> _words(Map<dynamic, dynamic> entry) =>
-    [for (final arg in _args(entry)) ...arg.split(RegExp('[\\s;&|"\']+')).where((w) => w.isNotEmpty)];
-
-Set<String> _flags(Map<dynamic, dynamic> entry) => {
-      for (final word in _words(entry))
-        if (word.startsWith('--')) word.split('=').first
-    };
+/// The args split into words with quotes removed, so a `sh -c` or `cmd /c` script is read too.
+List<String> _words(Map<dynamic, dynamic> entry) => [
+      for (final arg in _args(entry))
+        for (final match in RegExp('(?:"[^"]*"|\'[^\']*\'|[^\\s;&|"\'])+').allMatches(arg))
+          match.group(0)!.replaceAll(RegExp('["\']'), ''),
+    ];
 
 Iterable<String> _envNames(Map<dynamic, dynamic> entry) =>
     entry['env'] is Map ? (entry['env'] as Map).keys.map((k) => '$k') : const [];
-
-Set<String> _allEnvNames(Map<dynamic, dynamic> entry) => {
-      ..._envNames(entry),
-      for (final word in _words(entry))
-        if (RegExp(r'^([A-Z][A-Z0-9_]*)=').firstMatch(word) case final match?) match.group(1)!,
-    };
 
 bool _isLegacyEnvName(String name) => name.startsWith(legacyEnvPrefix);
 
@@ -308,7 +360,7 @@ Set<String> _oldNamesInArgs(Map<dynamic, dynamic> entry) => {
 /// The words in the args that launch the old command; a path given to an option is left alone, as the data folder keeps the old name.
 Set<String> _legacyTargets(Map<dynamic, dynamic> entry) {
   final launcher = p.windows.basenameWithoutExtension('${entry['command']}');
-  final wrapper = const {'sh', 'bash', 'zsh', 'cmd', 'env'}.contains(launcher);
+  final wrapper = _isWrapper(entry);
   if (!wrapper && !const {'dart', 'flutter', 'fvm'}.contains(launcher)) return const {};
   final words = _words(entry);
   return {
@@ -318,6 +370,9 @@ Set<String> _legacyTargets(Map<dynamic, dynamic> entry) {
         words[i],
   };
 }
+
+bool _isWrapper(Map<dynamic, dynamic> entry) =>
+    const {'sh', 'bash', 'zsh', 'cmd', 'env'}.contains(p.windows.basenameWithoutExtension('${entry['command']}'));
 
 bool _isPathValue(String word, String previous) =>
     word.startsWith('-') || word.contains('=') || previous == '--data-dir' || previous == 'cd';
