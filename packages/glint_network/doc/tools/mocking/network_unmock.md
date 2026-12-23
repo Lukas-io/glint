@@ -12,4 +12,4 @@ when_to_use: Check what is mocked, or give the app its real network back.
 
 - none: lists the rules and their hits. Removes nothing.
 - `id`: removes one rule.
-- `all: true`: removes every rule in the app, including another glint_network server's.
+- `all: true`: removes every rule this server set. Another glint_network server's rules stay and are named in the reply; remove one by `id`.

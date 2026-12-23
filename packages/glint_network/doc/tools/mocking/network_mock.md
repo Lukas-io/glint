@@ -25,11 +25,16 @@ when_to_use: You need to reach an error or loading state the backend will not pr
 - The app holds each rule on a 15 second lease that glint renews. If glint is lost (crash, sleeping computer, dropped connection), reads go to the server again and matching writes fail unsent for 10 more minutes. Then the rule is gone. Restarting the app clears it at once.
 - Detach and exit remove the rules and restore the app's own HTTP settings.
 - After a hot restart the rules are reinstalled. Requests sent before that, writes included, are not covered; the next reply says so.
-- A client made under another `HttpOverrides` is blocked from sending matching requests until glint adopts it, a few seconds. One that also sets its own `findProxy` is not covered for those seconds.
+- A client made under another `HttpOverrides` is blocked from sending matching writes until glint adopts it, a few seconds.
+- A client that also sets its own `findProxy` and is made that way after the mock is set cannot be blocked: its first write reaches the server. glint then reports it and adopts the client. Calling `network_mock` again after it is made covers it before that.
 - An app that runs inside `HttpOverrides.runZoned` or `runWithHttpOverrides` gets a clear error for matching requests instead of the mock.
 - If the app replaces `HttpOverrides.global`, matching requests fail until glint takes over again.
-- WebSocket upgrades pass through, even on a mocked URL.
-- On https, `response.certificate` is null for a mocked response, so an app that pins through it rejects the mock.
+- A WebSocket upgrade (a GET with `Upgrade: websocket`) passes through, even on a mocked URL. Any other request with an `Upgrade` header is mocked like the rest.
+- Another method on a mocked URL still reaches the server, streamed as it arrives. If it cannot, the app sees a closed connection instead of the real TLS, DNS or network error; the next reply names the error type.
+- On https, `response.certificate` is null for every response on a mocked URL, real ones of other methods included, so an app that pins through it rejects them.
+- Setting a mock walks the app's heap once to find its existing clients, which pauses the app (longer with a larger heap). Renewals do not; a new heap walk happens only after a restart or when a client glint does not know shows up.
+- Another glint_network server's live rule on the same method and endpoint is not replaced (`mock_conflict`).
+- A request blocked because the app replaced `HttpOverrides` or ran in a zone never starts, so it is not in the captured history; the next reply counts it.
 - Use a test account for payments.
 
 ## Reading the result
