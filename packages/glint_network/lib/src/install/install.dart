@@ -198,7 +198,8 @@ void _pointLaunchers(InstallStore store, String executable, String? before, {req
 String? _resolveSourcePath(InstallState? previous) {
   final script = io.Platform.script.toFilePath();
   if (script.endsWith('.dart') && io.File(script).existsSync()) {
-    return script;
+    final current = p.join(p.dirname(script), 'glint_network.dart');
+    return p.basename(script) == '$legacyName.dart' && io.File(current).existsSync() ? current : script;
   }
 
   final recorded = previous?.source;

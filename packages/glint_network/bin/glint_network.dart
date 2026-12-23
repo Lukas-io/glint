@@ -2,6 +2,7 @@ import 'dart:async' show Timer, runZonedGuarded, unawaited;
 import 'dart:io' as io;
 
 import 'package:args/args.dart';
+import 'package:dart_mcp/server.dart' show MCPServer;
 import 'package:glint_core/glint_core.dart' show ProcessRegistry, watchParentDeath;
 import 'package:glint_network/src/storage/body_store.dart';
 import 'package:glint_network/src/auto_attach.dart';
@@ -187,6 +188,11 @@ Future<void> _runMain(List<String> args) async {
   if (results['help'] == true) {
     io.stderr.writeln('glint_network');
     io.stderr.writeln(parser.usage);
+    return;
+  }
+
+  if (legacyUse.any) {
+    _installLifecycleGuard(LegacyNameServer.stdio(use: legacyUse));
     return;
   }
 
@@ -414,7 +420,7 @@ Future<void> _runMain(List<String> args) async {
 ///
 /// The WAL checkpoint via [CapturesDatabase.close] is best-effort;
 /// [io.exit] is the point — lingering timers and sockets do not get a vote.
-void _installLifecycleGuard(FlutterNetworkMcpServer server) {
+void _installLifecycleGuard(MCPServer server) {
   var exiting = false;
   void shutdown(String reason) {
     if (exiting) return;

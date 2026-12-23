@@ -17,7 +17,9 @@ Every setting is a command-line flag or an environment variable. Flags go in the
 
 ## Environment variables
 
-The names used to start with `FLUTTER_NETWORK_MCP_`. Those still work: each is read as its `GLINT_NETWORK_` equivalent when the new name isn't set, and `network_status` lists any old names it finds so you can rename them.
+The names used to start with `FLUTTER_NETWORK_MCP_`. Those are retired: while any is set, the server captures nothing and `network_status` returns `legacy_name` with the renames to make. `install`, `update` and `setup` still read them so you can move.
+
+The data folder is still called `flutter_network_mcp`. That name is permanent, so existing captures stay where they are.
 
 ### Capture and storage
 

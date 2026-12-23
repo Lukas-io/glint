@@ -1,4 +1,4 @@
-# flutter_network_mcp telemetry collector
+# glint_network telemetry collector
 
 A single Cloudflare Worker + D1 database that receives the two payload kinds the MCP binary ships to `kCollectorEndpoint`:
 
@@ -39,7 +39,7 @@ Then send the maintainer agent:
 COLLECTOR_URL: https://flutter-network-telemetry.<subdomain>.workers.dev/v1/telemetry
 ```
 
-It gets baked into `lib/src/telemetry/telemetry_constants.dart` (`kCollectorEndpoint`) in a patch release, and installs start POSTing (opt-out stays `FLUTTER_NETWORK_MCP_NO_TELEMETRY=true`).
+It gets baked into `lib/src/telemetry/telemetry_constants.dart` (`kCollectorEndpoint`) in a patch release, and installs start POSTing (opt-out stays `GLINT_NETWORK_NO_TELEMETRY=true`).
 
 ## Seeing the data (the event-tracking payoff)
 

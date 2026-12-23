@@ -18,7 +18,7 @@ resolution: workspace
 
 executables:
   glint_network:
-  flutter_network_mcp: glint_network
+  flutter_network_mcp:
 
 dependencies:
   dart_mcp: ^0.5.1

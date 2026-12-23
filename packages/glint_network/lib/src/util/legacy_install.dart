@@ -3,15 +3,20 @@ import 'dart:io' as io;
 import '../install/repo_layout.dart';
 import 'network_env.dart';
 
-/// When the flutter_network_mcp names, env vars and update path stop working.
-const String legacySunset = '26 December 2026';
-
-/// Set by the exec shim `install` writes for the `flutter_network_mcp` command, which hides the wrapper from the process tree.
+/// Set by the exec shim `install` writes for the `flutter_network_mcp` command, which runs the native binary directly.
 const String launchedAsEnv = 'GLINT_NETWORK_LAUNCHED_AS';
 
-/// How this install still leans on the flutter_network_mcp names, and what moves it over.
+/// Set by the `flutter_network_mcp` entry point before it calls the main one.
+bool startedAsLegacyCommand = false;
+
+/// The retired flutter_network_mcp names this process was started with, and what replaces them.
 class LegacyUse {
-  const LegacyUse({this.oldPackage = false, this.oldCommand = false, this.oldEnvNames = const []});
+  const LegacyUse({
+    this.oldPackage = false,
+    this.oldCommand = false,
+    this.oldEnvNames = const [],
+    this.replacedEnvNames = const {},
+  });
 
   /// Installed from the old flutter_network_mcp repository.
   final bool oldPackage;
@@ -21,62 +26,46 @@ class LegacyUse {
 
   final List<String> oldEnvNames;
 
+  /// Old names whose new name is also set, so they only need deleting.
+  final Set<String> replacedEnvNames;
+
   bool get any => oldPackage || oldCommand || oldEnvNames.isNotEmpty;
 
+  String get detail => 'Old names in use: ${[
+        if (oldPackage) 'the $legacyName package',
+        if (oldCommand) 'the $legacyName command',
+        ...oldEnvNames,
+      ].join(', ')}.';
+
   List<String> get steps => [
-        if (oldPackage) 'run `$legacyName update`; it moves this install to the glint repository',
+        if (oldPackage) 'Run `$legacyName update` to move this install to the glint repository.',
         if (oldCommand)
-          'in your MCP config, rename the server entry to "glint-network", set its command to '
-              '`glint_network`, and restart your agent host',
-        for (final name in oldEnvNames) 'rename $name to ${currentEnvName(name)}',
+          'In the MCP config, set this server\'s command to `glint_network` and rename its entry to "glint-network".',
+        for (final name in oldEnvNames)
+          replacedEnvNames.contains(name)
+              ? 'In the MCP config env (or shell profile), delete $name; ${currentEnvName(name)} is already set.'
+              : 'In the MCP config env (or shell profile), rename $name to ${currentEnvName(name)}.',
+        if (any) 'Restart the agent host.',
       ];
 
   /// The notice to show the user; null when nothing old is in use.
-  String? get notice => any
-      ? 'flutter_network_mcp is now glint_network (https://github.com/Lukas-io/glint), and the old '
-          'names stop working on $legacySunset. To move over: ${steps.join('; ')}.'
-      : null;
+  String? get notice => any ? '$legacyName is retired. $detail ${steps.join(' ')}' : null;
 }
 
-/// Reads the signals once: package name, the launching command (env marker, then parent process), and env var names.
-LegacyUse detectLegacyUse({
-  String package = packageName,
-  Map<String, String>? env,
-  String? parentCommand,
-}) {
-  final e = env ?? networkEnv;
+/// Reads the signals: package name, the launching command (entry point or shim marker) and env var names.
+LegacyUse detectLegacyUse({String package = packageName, Map<String, String>? env, bool? oldCommand}) {
+  final e = env ?? io.Platform.environment;
+  final names = legacyEnvNames(e);
   return LegacyUse(
     oldPackage: package == legacyName,
-    oldCommand: e[launchedAsEnv] == legacyName ||
-        (parentCommand != null
-            ? launchedByLegacyCommand(parentCommand)
-            : env == null && _ancestorCommands().any(launchedByLegacyCommand)),
-    oldEnvNames: legacyEnvNames(e),
+    oldCommand: oldCommand ?? (startedAsLegacyCommand || e[launchedAsEnv] == legacyName),
+    oldEnvNames: names,
+    replacedEnvNames: {
+      for (final name in names)
+        if (e.containsKey(currentEnvName(name))) name,
+    },
   );
 }
 
-/// True when [command] runs pub's `flutter_network_mcp` wrapper, e.g. `sh ~/.pub-cache/bin/flutter_network_mcp`.
-bool launchedByLegacyCommand(String? command) =>
-    command != null && RegExp('(^|[/\\s])$legacyName(\\s|\$)').hasMatch(command);
-
 /// The legacy use of this process, computed on first read.
 final LegacyUse legacyUse = detectLegacyUse();
-
-/// Commands of this process's ancestors, nearest first; `dart pub global run` puts the server two levels below pub's wrapper script.
-List<String> _ancestorCommands() {
-  final commands = <String>[];
-  try {
-    var pid = '${io.pid}';
-    for (var depth = 0; depth < 4; depth++) {
-      final row = io.Process.runSync('ps', ['-o', 'ppid=,command=', '-p', pid]).stdout.toString().trim();
-      final m = RegExp(r'^(\d+)\s+(.*)$').firstMatch(row);
-      if (m == null) break;
-      pid = m.group(1)!;
-      if (pid == '0' || pid == '1') break;
-      final parent = io.Process.runSync('ps', ['-o', 'command=', '-p', pid]).stdout.toString().trim();
-      if (parent.isEmpty) break;
-      commands.add(parent);
-    }
-  } catch (_) {}
-  return commands;
-}
