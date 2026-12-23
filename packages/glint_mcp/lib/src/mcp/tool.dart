@@ -701,7 +701,9 @@ abstract class GlintTool {
         timestamp: start,
         tool: definition.name,
         elapsedMs: elapsedMs,
-        summary: _shortSummary(response.summary),
+        summary: _shortSummary(definition.name == 'get_scene'
+            ? 'read the screen (${response.summary.split('\n').length} lines)'
+            : _logText(response.summary, request.arguments)),
         args: _scrubArgs(request.arguments),
         armed: response.data?['armed'] as Map<String, Object?>?,
       ));
@@ -715,9 +717,12 @@ abstract class GlintTool {
       timestamp: start,
       tool: definition.name,
       elapsedMs: elapsedMs,
-      summary: _shortSummary(response.summary),
+      summary: _shortSummary(_logText(response.summary, request.arguments)),
       errorKind: errorKind,
-      detail: response.data?['detail'] as String?,
+      detail: switch (response.data?['detail']) {
+        final String detail => _logText(detail, request.arguments),
+        _ => null,
+      },
       args: _scrubArgs(request.arguments),
     ));
     recordUsage(outcome: ToolOutcome.error, errorKind: errorKind.name);
@@ -744,9 +749,33 @@ abstract class GlintTool {
 
   int _resultBytes(StructuredResponse r) => r.wireBytes;
 
-  String _shortSummary(String full) {
+  /// [text] without what was read off the screen: quoted strings the agent did not pass become their length, since they can be field values.
+  String _logText(String text, Map<String, Object?>? args) {
+    if (!kBatchStepTools.containsKey(definition.name) &&
+        !const {'batch', 'get_scene', 'record', 'resolve'}.contains(definition.name)) {
+      return text;
+    }
+    final passed = <Object?>{};
+    void collect(Object? value) {
+      if (value is Map) {
+        value.values.forEach(collect);
+      } else if (value is List) {
+        value.forEach(collect);
+      } else {
+        passed.add(value);
+      }
+    }
+
+    collect(_scrubArgs(args));
+    return text
+        .split('\n\n--- scene')
+        .first
+        .replaceAll(RegExp(r'\b(pinched|spread) .+? at \('), 'pinched at (')
+        .replaceAllMapped(RegExp('"([^"]*)"'), (m) => passed.contains(m[1]) ? m[0]! : '"<${m[1]!.length} chars>"');
+  }
+
+  String _shortSummary(String s) {
     const max = 160;
-    final s = full.split('\n\n--- scene').first;
     if (s.length <= max) return s;
     return '${s.substring(0, max - 1)}…';
   }

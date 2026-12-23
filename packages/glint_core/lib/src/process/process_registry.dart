@@ -317,6 +317,12 @@ class ProcessRegistry {
     }
   }
 
+  /// Stops tracking [only] without waiting for it, so nothing blocks on a helper that will not stop; its pid file stays until it exits.
+  void release(String purpose, {String? device, required Process only}) {
+    final key = _key(purpose, device);
+    if (identical(_live[key]?.process, only)) _live.remove(key);
+  }
+
   /// Stops this process's helpers for [device]: only the attachment ones on a detach, every one but external on [all] (device shutdown).
   Future<int> stopDevice(String device, {bool all = false}) => _stopWhere(
       (h) => h.device == device && h.life != HelperLife.external && (all || h.life == HelperLife.attachment));

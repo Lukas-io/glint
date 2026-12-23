@@ -32,7 +32,7 @@ class RecordTool extends GlintTool {
   Tool get definition => Tool(
         name: 'record',
         description:
-            'Record the screen while running steps, then return the distinct frames as PNG files, in order. For transitions or screens that only flash. steps:[{tool,args}] as in batch (optional). durationMs: passive capture, or the tail after the steps (default 400); everyMs: sample interval (default 50); distinctOnly (default true); maxFrames (default 12). errorKind: unsupportedBackendAction, appUnresponsive, backendToolError.',
+            'Record the screen while running steps, then return the distinct frames as PNG files, in order. For transitions or screens that only flash. steps:[{tool,args}] as in batch (optional). durationMs: passive capture, or the tail after the steps (default 400); everyMs: sample interval (default 50); distinctOnly (default true); maxFrames (default 12). errorKind: unsupportedBackendAction, appUnresponsive, deviceBusy, backendToolError.',
         inputSchema: ObjectSchema(
           properties: {
             'steps': batchStepsSchema(_maxSteps, description: 'Optional steps to run while recording. Max $_maxSteps.'),
@@ -141,6 +141,8 @@ class RecordTool extends GlintTool {
     final ScreenRecording recording;
     try {
       recording = await session.backend.startRecording('${dir.path}/video.mp4');
+    } on BackendFailure catch (e) {
+      return StructuredResponse.backendError('could not start recording', e);
     } on BackendToolError catch (e) {
       return StructuredResponse.error(
         summary: 'could not start recording',
@@ -172,6 +174,9 @@ class RecordTool extends GlintTool {
       stopRequestedAt = DateTime.now();
       try {
         video = await recording.stop();
+      } on BackendFailure catch (e) {
+        app.activeRecording = null;
+        return StructuredResponse.backendError('the recording produced no finished video', e);
       } on BackendToolError catch (e) {
         app.activeRecording = null;
         return StructuredResponse.error(
