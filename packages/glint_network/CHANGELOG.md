@@ -4,6 +4,8 @@ Versions follow semver; before 1.0 a minor bump may break things.
 
 ## [Unreleased]
 
+- Adds `network_mock` and `network_unmock` to fail, delay or answer one endpoint in a debug app.
+
 ## [0.13.3] - 2026-11-08
 
 - Shortens the changelog to one row per change.

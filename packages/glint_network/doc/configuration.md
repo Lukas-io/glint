@@ -10,7 +10,7 @@ Every setting is a command-line flag or an environment variable. Flags go in the
 | `--no-auto-discover-dtd` | Don't look for a Tooling Daemon at startup. |
 | `--data-dir <dir>` | Where `captures.db` lives. Default: `~/Library/Application Support/flutter_network_mcp` on macOS, `$XDG_DATA_HOME/flutter_network_mcp` or `~/.local/share/flutter_network_mcp` on Linux. |
 | `--no-persist` | Keep captures in memory only; nothing is written to disk. |
-| `--capabilities <list>` | Only enable these tool groups: `http`, `sockets`, `websockets`, `logs`, `alerts`, `search`, `sessions`, `sql`, `admin`. Status, attach and detach are always on. |
+| `--capabilities <list>` | Only enable these tool groups: `http`, `sockets`, `websockets`, `logs`, `alerts`, `search`, `sessions`, `sql`, `admin`, `mock`. Status, attach and detach are always on. |
 | `--disable <list>` | Enable every group except these. Can't be combined with `--capabilities`. |
 | `--auto-attach <patterns>` | Attach automatically to apps whose name contains one of these (comma-separated, case-insensitive). |
 | `--auto-attach-deny <patterns>` | Never auto-attach apps whose name contains one of these. |
