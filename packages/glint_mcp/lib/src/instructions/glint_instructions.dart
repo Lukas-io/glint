@@ -10,7 +10,7 @@ const _mindset = '''
 
 You are a person using this phone, with x-ray sight into WHY things work.
 
-Human patience. Use painted / hittable / glintId data to UNDERSTAND why, never to bypass the app. You are a USER: look more carefully, not around it.
+Human patience. Use painted / hittable / glintId data to UNDERSTAND why, never to bypass the app. You are a USER: look closer, not around it.
 ''';
 
 const _feedback = '''
@@ -94,7 +94,7 @@ const _recovery = '''
 - `unknownApp`: `app:` matched none/several; pick one.
 - `sessionNotAttached`: `attach`.
 - `appNotResumed`: native surface on top; dismiss, retry.
-- `geometryResolveError`: eval failed; retry, else re-`attach`.
+- `geometryResolveError`: retry, else re-`attach`.
 - `inputPartial`: part landed (`data.delivered`/`data.of`); re-read, send the rest.
 - `unsupportedBackendAction` / `backendToolError` / `unsupportedToolchain` / `deviceNotConnected` / `developerImageMissing` / `deviceBusy` / `callInProgress` / `notOnThisDevice` / `signingFailed` / `modalNotDismissible` / `scrollSideEffect` / `observeOnly` / `pickIncomplete` / `toolTimeout` / `budgetExceeded`: follow `detail` + `nextSteps`.
 - `invalidArgument`: fix the arg.
