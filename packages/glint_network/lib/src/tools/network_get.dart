@@ -15,6 +15,7 @@ import '../util/guidance.dart';
 import 'error_kind.dart';
 import 'result.dart';
 import 'body_fetch.dart';
+import '../util/mocked.dart';
 
 final networkGetTool = Tool(
   name: 'network_get',
@@ -296,12 +297,15 @@ CallToolResult _buildLiveResponse({
     hasError: warnings.any((w) => w.contains('error')),
   );
 
+  final liveMocked = mockMarkerOf(r);
   return jsonResult({
     'source': 'live',
     'scope': scope.toBlock(),
     'sessionId': scope.sessionId,
     if (isolateId != null) 'isolateId': isolateId,
-    'summary': summary,
+    'summary': liveMocked == null ? summary : 'MOCKED by glint ($liveMocked). $summary',
+    if (liveMocked != null) 'mocked': liveMocked,
+    if (delayMarkerOf(r) case final delayed?) 'delayed': delayed,
     'id': r.id,
     'method': r.method,
     'uri': r.uri.toString(),
@@ -439,13 +443,16 @@ FutureOr<CallToolResult> _historyGet({
       hasError: hasError,
     );
 
+    final historyMocked = mockMarkerOfRow(row);
     return jsonResult({
       'source': degradedFrom != null ? 'live-db-fallback' : 'history',
       if (degradedFrom != null) 'degraded': true,
       'scope': scope.toBlock(),
       'sessionId': sid,
       if (row['isolate_id'] != null) 'isolateId': row['isolate_id'],
-      'summary': summary,
+      'summary': historyMocked == null ? summary : 'MOCKED by glint ($historyMocked). $summary',
+      if (historyMocked != null) 'mocked': historyMocked,
+      if (delayMarkerOfRow(row) case final delayed?) 'delayed': delayed,
       'id': id,
       'method': row['method'],
       'uri': row['url'],

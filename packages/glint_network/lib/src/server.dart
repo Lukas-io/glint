@@ -7,6 +7,7 @@ import 'package:sqlite3/sqlite3.dart' as sql;
 
 import 'config/capabilities.dart';
 import 'docs/doc_resources.dart';
+import 'mock/mock_engine.dart';
 import 'tools/network_wait_for_app.dart';
 import 'telemetry/usage_recorder.dart';
 import 'version.dart';
@@ -37,6 +38,8 @@ import 'tools/network_diff.dart';
 import 'tools/network_discover_dtd.dart';
 import 'tools/network_get.dart';
 import 'tools/network_list.dart';
+import 'tools/network_mock.dart';
+import 'tools/network_unmock.dart';
 import 'tools/network_query.dart';
 import 'tools/network_replay.dart';
 import 'tools/network_replay_as_test.dart';
@@ -90,7 +93,9 @@ base class FlutterNetworkMcpServer extends MCPServer with ToolsSupport, Resource
               'resources (glint-network://docs/...) — read them for deep '
               'usage. Only dart:io HTTP is captured: native SDK traffic '
               '(analytics, crash reporting, ads, maps) is invisible here, so '
-              'never conclude an SDK is idle from an empty capture.\n\n'
+              'never conclude an SDK is idle from an empty capture. To make one '
+              'endpoint of the running debug app fail, delay or answer with your '
+              'own content, use network_mock.\n\n'
               'When the user voices friction with these tools, or you hit a '
               'surprising tool error you have to work around, you may OFFER '
               '(at most once per conversation, only with a concrete repro) to '
@@ -126,6 +131,11 @@ base class FlutterNetworkMcpServer extends MCPServer with ToolsSupport, Resource
       _register(networkDiffSessionTool, networkDiffSession);
       _register(networkDriftTool, networkDrift);
       _register(networkReportTool, networkReport);
+    }
+
+    if (caps.isEnabled(Category.mock)) {
+      _register(networkMockTool, networkMock);
+      _register(networkUnmockTool, networkUnmock);
     }
 
     if (caps.isEnabled(Category.sockets)) {
@@ -224,6 +234,16 @@ base class FlutterNetworkMcpServer extends MCPServer with ToolsSupport, Resource
   ) {
     registerTool(tool, (req) async {
       final sw = Stopwatch()..start();
+      final token = req.meta?.progressToken;
+      final progress = token == null || !kSlowDeadlines.containsKey(tool.name)
+          ? null
+          : Timer.periodic(const Duration(seconds: 15), (_) {
+              notifyProgress(ProgressNotification(
+                progressToken: token,
+                progress: sw.elapsed.inSeconds,
+                message: '${tool.name}: ${MockEngine.instance.phase}',
+              ));
+            });
       try {
         final result = await boundedToolCall(tool.name, () => handler(req));
         final ms = sw.elapsedMilliseconds;
@@ -245,6 +265,8 @@ base class FlutterNetworkMcpServer extends MCPServer with ToolsSupport, Resource
           result: null,
         );
         rethrow;
+      } finally {
+        progress?.cancel();
       }
     });
   }
@@ -273,6 +295,13 @@ const Set<String> kUnboundedTools = {
   'network_wait_for_app',
 };
 
+/// Calls that wait on the app several times over, with a deadline to fit and progress meanwhile.
+const Map<String, Duration> kSlowDeadlines = {
+  'network_attach': Duration(seconds: 60),
+  'network_detach': Duration(seconds: 60),
+  'network_mock': Duration(seconds: 90),
+};
+
 /// `GLINT_NETWORK_TOOL_TIMEOUT_MS` (2000–120000). Default 20000.
 Duration toolDeadline() {
   final raw = networkEnv['GLINT_NETWORK_TOOL_TIMEOUT_MS'];
@@ -290,11 +319,15 @@ Future<CallToolResult> boundedToolCall(
   FutureOr<CallToolResult> Function() body, {
   Duration? deadline,
 }) async {
-  final limit = deadline ?? toolDeadline();
+  final usual = toolDeadline();
+  final slow = kSlowDeadlines[tool];
+  final limit = deadline ?? (slow != null && slow > usual ? slow : usual);
+  final slot = ReplySlot();
   try {
     if (kUnboundedTools.contains(tool)) return await body();
-    return await Future<CallToolResult>.sync(body).timeout(limit);
+    return await runZoned(() => Future<CallToolResult>.sync(body), zoneValues: {replySlotKey: slot}).timeout(limit);
   } on TimeoutException {
+    slot.abandoned = true;
     io.stderr.writeln(
       'glint_network: $tool exceeded ${limit.inMilliseconds}ms and was '
       'cut off; the work continues in the background.',

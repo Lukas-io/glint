@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:dart_mcp/server.dart';
 import 'package:path/path.dart' as p;
 
+import '../mock/mock_engine.dart';
 import '../config/capabilities.dart';
 import '../install/self_install.dart';
 import '../state/session.dart';
@@ -312,6 +313,9 @@ FutureOr<CallToolResult> networkStatus(
   if (legacyNotice != null) {
     out['warnings'] = [legacyNotice, ...?(out['warnings'] as List?)?.cast<String>()];
   }
+
+  final mocks = await MockEngine.instance.statusOf(registry.attached.values);
+  if (mocks.isNotEmpty) out['mocks'] = mocks;
 
   out['nextSteps'] = _suggestNextSteps(registry, session, out);
 

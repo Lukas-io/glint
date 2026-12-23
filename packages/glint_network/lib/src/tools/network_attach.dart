@@ -4,6 +4,7 @@ import 'dart:io' as io;
 
 import 'package:dart_mcp/server.dart';
 
+import '../mock/mock_engine.dart';
 import '../alerts/anomaly_detector.dart';
 import '../config/auto_attach_config.dart';
 import '../config/capabilities.dart';
@@ -572,7 +573,7 @@ Future<Map<String, Object?>> _performAttachLocked({
       // Dispose the stale session's resources (its VM is already gone after
       // the restart, so disconnect is best-effort) and free the old URI key.
       try {
-        await registry.detachOne(reattachPrior);
+        await registry.detachOne(reattachPrior, keepMocks: true);
       } catch (_) {
         registry.unregister(reattachPrior.vmServiceUri);
       }
@@ -643,6 +644,8 @@ Future<Map<String, Object?>> _performAttachLocked({
       )..nativeLog = nativeSource,
     );
 
+    final mockProblem = await MockEngine.instance.carryOver(SessionRegistry.instance.attachedById(sid)!);
+
     // 0.7.3: persist the current attachment set so a future Claude Code
     // reload can surface "you were on eats_mobile 47 min ago — reattach?"
     SessionContinuation.record(registry.attached.values);
@@ -652,7 +655,7 @@ Future<Map<String, Object?>> _performAttachLocked({
     AnomalyDetector.instance.startIfNeeded();
 
     // Synthesize warnings for partial degradation.
-    final warnings = <String>[];
+    final warnings = <String>[if (mockProblem != null) mockProblem];
     if (preAttachMs != null && reattachPrior == null) {
       warnings.add(
         'This app was already running ~${_humanizeMs(preAttachMs)} before '

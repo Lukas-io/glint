@@ -4,6 +4,7 @@ import 'dart:io' as io;
 
 import 'package:vm_service/vm_service.dart' show HttpProfileRequest;
 
+import '../mock/mock_engine.dart';
 import '../storage/capture_writer.dart';
 import '../storage/captures_db.dart';
 import '../vm/dtd_client.dart';
@@ -441,17 +442,20 @@ class SessionRegistry {
   /// no longer contains the session. Does NOT touch DTD — caller decides
   /// whether to disconnect DTD (typically only when [attachedCount] is
   /// now zero).
-  Future<void> detachOne(AttachedSession s) async {
+  Future<MockRelease?> detachOne(AttachedSession s, {bool keepMocks = false}) async {
+    final mocks = keepMocks ? null : await MockEngine.instance.releaseSession(s);
     await s.captureWriter.stop(flush: true);
     await s.logStream.stop();
     await s.nativeLog?.stop();
     await s.vm.disconnect();
     unregister(s.vmServiceUri);
+    return mocks;
   }
 
   /// Detaches every attached session. Does NOT disconnect DTD — caller
   /// (typically [Session.detach]) handles that.
   Future<void> detachAll() async {
+    await Future.wait([for (final s in _attached.values.toList()) MockEngine.instance.releaseSession(s)]);
     for (final s in List<AttachedSession>.from(_attached.values)) {
       await detachOne(s);
     }

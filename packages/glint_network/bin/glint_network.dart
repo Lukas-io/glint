@@ -12,6 +12,7 @@ import 'package:glint_network/src/install/self_install.dart';
 import 'package:glint_network/src/install/sqlite_handoff.dart';
 import 'package:glint_network/src/install/setup.dart';
 import 'package:glint_network/src/install/update.dart';
+import 'package:glint_network/src/mock/mock_engine.dart';
 import 'package:glint_network/src/server.dart';
 import 'package:glint_network/src/session_migrator.dart';
 import 'package:glint_network/src/alerts/alert_retention.dart';
@@ -133,7 +134,7 @@ Future<void> _runMain(List<String> args) async {
       'capabilities',
       help: 'Comma-separated allowlist of categories to enable. Options: '
           'http, sockets, websockets, logs, alerts, search, sessions, sql, '
-          'admin. '
+          'admin, mock. '
           'Lifecycle (status/attach/detach) is always on. Falls back to '
           'GLINT_NETWORK_CAPABILITIES. Mutually exclusive with --disable.',
     )
@@ -416,14 +417,21 @@ Future<void> _runMain(List<String> args) async {
 void _installLifecycleGuard(FlutterNetworkMcpServer server) {
   var exiting = false;
   void shutdown(String reason) {
-    if (exiting) io.exit(0);
+    if (exiting) return;
     exiting = true;
     io.stderr.writeln('glint_network: $reason — shutting down.');
-    try {
-      CapturesDatabase.instance.close();
-    } catch (_) {/* already closed or never opened */}
     Timer(const Duration(seconds: 8), () => io.exit(0));
-    ProcessRegistry.instance.stopAll().whenComplete(() => io.exit(0));
+    final released = MockEngine.instance.releaseAll().then((all) {
+      for (final m in all.nonNulls) {
+        if (m.failure != null) io.stderr.writeln('glint_network: ${m.count} mock(s) not removed: ${m.failure}');
+      }
+    });
+    Future.wait([released, ProcessRegistry.instance.stopAll()]).whenComplete(() {
+      try {
+        CapturesDatabase.instance.close();
+      } catch (_) {/* already closed or never opened */}
+      io.exit(0);
+    });
   }
 
   watchParentDeath(() => shutdown('the process that started glint_network exited'));

@@ -8,6 +8,7 @@ import '../util/body_decoder.dart';
 import '../util/scope.dart';
 import 'error_kind.dart';
 import 'result.dart';
+import '../util/mocked.dart';
 
 const _kBodyTruncate = 8192;
 
@@ -145,6 +146,8 @@ FutureOr<CallToolResult> networkReplayAsTest(CallToolRequest request) async {
       '}\n';
 
   final warnings = <String>[
+    if (mockMarkerOfRow(row) != null) 'This response was mocked by glint: the test pins your mock, not the server.',
+    if (delayMarkerOfRow(row) != null) 'glint only delayed this request; the response is the server\'s own.',
     if (redactedCount > 0)
       '$redactedCount auth header(s) are redacted (commented out); fill them '
           'in for the test to pass.',
