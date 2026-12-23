@@ -10,9 +10,7 @@ import 'repo_layout.dart';
 import '../util/legacy_install.dart';
 import '../version.dart';
 
-/// `glint_network install`: builds a native server with `dart build cli` and points the pub launcher at it, so later starts need no source, snapshot or package config.
-///
-/// `--background` is the server's own quiet install, `--if-needed` reuses a finished build, `--keep-launcher` only builds.
+/// `glint_network install`: builds a native server with `dart build cli` and points the pub launcher at it, so later starts need no source, snapshot or package config. `--background` is the server's own quiet install, `--if-needed` reuses a finished build, `--keep-launcher` only builds.
 Future<void> runInstall(List<String> args) async {
   final background = args.contains('--background');
   final cache = launchingPubCache() ?? pubCacheDir();
@@ -96,9 +94,23 @@ Future<String> _build(InstallStore store, void Function(String) say, io.IOSink? 
     } on io.FileSystemException catch (_) {}
   }
   if (!io.File(executable).existsSync()) throw StateError('the build left no executable at $executable');
-  final check = await io.Process.run(executable, ['--help']);
-  if (check.exitCode != 0) throw StateError('the built server exited ${check.exitCode}: ${check.stderr}');
+  await _checkStorage(executable);
   return executable;
+}
+
+/// Hidden command a fresh build runs to prove it starts and has SQLite.
+const String storageCheckCommand = 'check-storage';
+
+Future<void> _checkStorage(String executable) async {
+  final check = await io.Process.start(executable, [storageCheckCommand]);
+  final errors = check.stderr.transform(io.systemEncoding.decoder).join();
+  check.stdout.drain<void>().ignore();
+  final code = await check.exitCode.timeout(const Duration(seconds: 60), onTimeout: () {
+    check.kill(io.ProcessSignal.sigkill);
+    return -1;
+  });
+  if (code == -1) throw StateError('the built server did not start within 60s');
+  if (code != 0) throw StateError('the built server cannot use SQLite (exit $code): ${await errors}');
 }
 
 /// The `dart` command beside the VM running us, else the one on PATH.

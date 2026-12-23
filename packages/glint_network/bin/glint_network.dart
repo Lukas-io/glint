@@ -59,9 +59,19 @@ Future<void> main(List<String> args) async {
 Future<void> _runMain(List<String> args) async {
   final legacyNotice = legacyUse.notice;
   if (legacyNotice != null) io.stderr.writeln('glint_network: $legacyNotice');
-  if (!const {'install', 'update', 'setup'}.contains(args.firstOrNull) && !ensureSqlite()) {
+  if (args.firstOrNull == storageCheckCommand) {
+    io.exitCode = ensureSqlite() ? 0 : 70;
+    return;
+  }
+  const worksWithoutStorage = {'install', 'update', 'setup', '--help', '-h'};
+  if (!worksWithoutStorage.contains(args.firstOrNull) && !ensureSqlite()) {
     final reason = await handOffForSqlite(args);
     io.stderr.writeln('glint_network: SQLite could not be loaded ($reason).');
+    final isSubcommand = !(args.firstOrNull?.startsWith('-') ?? true);
+    if (isSubcommand) {
+      io.exitCode = 70;
+      return;
+    }
     StorageUnavailableServer.stdio(reason: reason);
     return;
   }

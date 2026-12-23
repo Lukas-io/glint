@@ -73,7 +73,8 @@ Future<Map<String, Object?>> installStatus() async {
   }
   final state = store.readState();
   final startedAt = _startedAt;
-  if (startedAt != null && (state == null || state.at.isBefore(startedAt))) return building;
+  final justStarted = startedAt != null && DateTime.now().difference(startedAt) < const Duration(minutes: 1);
+  if (justStarted && (state == null || state.at.isBefore(startedAt))) return building;
   if (state != null && state.status != InstallState.installed && state.stamp == store.stamp()) {
     return {
       'state': 'failed',

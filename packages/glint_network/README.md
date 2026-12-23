@@ -39,7 +39,6 @@ Not for: production observability, traffic outside `dart:io` HTTP, or release bu
 
 ```bash
 dart pub global activate glint_network
-glint_network install
 ```
 
 The first start after activating builds a native server in the background and points the command at it (macOS and Linux; `GLINT_NETWORK_NO_AUTO_INSTALL=true` skips it). `glint_network install` does the same by hand. `glint_network update` later installs the newest release and compiles it again.

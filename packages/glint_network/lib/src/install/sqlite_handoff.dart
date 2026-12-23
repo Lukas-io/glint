@@ -11,18 +11,18 @@ const String _handedOffEnv = 'GLINT_NETWORK_SQLITE_HANDOFF';
 /// Runs this command in a process that has SQLite, sharing stdio, and exits with it; returns why when that is impossible.
 Future<String> handOffForSqlite(List<String> args) async {
   if (networkEnv[_handedOffEnv] != null) return 'the replacement process could not load it either';
-  final List<String> command;
+  final io.Process child;
   try {
-    command = await _commandWithSqlite();
+    final command = await _commandWithSqlite();
+    child = await io.Process.start(
+      command.first,
+      [...command.skip(1), ...args],
+      mode: io.ProcessStartMode.inheritStdio,
+      environment: {_handedOffEnv: '1'},
+    );
   } on Object catch (e) {
     return '$e';
   }
-  final child = await io.Process.start(
-    command.first,
-    [...command.skip(1), ...args],
-    mode: io.ProcessStartMode.inheritStdio,
-    environment: {_handedOffEnv: '1'},
-  );
   var signalled = false;
   for (final signal in [io.ProcessSignal.sigterm, io.ProcessSignal.sigint]) {
     try {
