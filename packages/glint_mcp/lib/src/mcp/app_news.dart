@@ -34,7 +34,13 @@ class AppNews {
   /// Lets every error be told again, after a hot reload.
   void startRun() => _reloads++;
 
-  static String _key(FlutterErrorEntry e) => '${e.summary.replaceAll(RegExp(r'\d+(\.\d+)?'), '#')}|${e.location ?? ''}';
+  String get run => _run;
+
+  /// One key per distinct error: numbers are masked, so an animating overflow is one error.
+  static String keyOf(String summary, String? location) =>
+      '${summary.replaceAll(RegExp(r'\d+(\.\d+)?'), '#')}|${location ?? ''}';
+
+  static String _key(FlutterErrorEntry e) => keyOf(e.summary, e.location);
 
   /// Errors since [cursor] the agent has not heard of this run, one per distinct error.
   List<FlutterErrorEntry> untold() {

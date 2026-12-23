@@ -587,7 +587,7 @@ class AppSession {
   }
 
   Future<void> _announceTermination(AppProcessVerdict verdict, DateTime droppedAt) async {
-    if (_terminationAnnounced || _disposed) return;
+    if (_terminationAnnounced || _disposed || exitExpected) return;
     _terminationAnnounced = true;
     final confirmed = verdict.running == false;
     NativeCrash? crash;

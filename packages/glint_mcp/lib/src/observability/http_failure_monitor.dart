@@ -35,15 +35,18 @@ class HttpFailureMonitor {
   bool _preparing = false;
   bool _polling = false;
   int _holds = 0;
+  int _passive = 0;
 
   /// Why requests cannot be read right now, null while they can.
   String? unavailable;
 
   bool get running => _timer != null;
 
-  /// Starts polling for one more holder and returns why it cannot read requests, null when it can.
-  Future<String?> acquire() async {
+  /// Starts polling for one more holder and returns why it cannot read requests, null when it can; without [enable] it never turns recording on.
+  Future<String?> acquire({bool enable = true}) async {
     _holds++;
+    if (!enable) _passive++;
+    if (enable && _passive > 0) _baselined.clear();
     if (_holds > 1) return unavailable;
     _cursors.clear();
     _baselined.clear();
@@ -56,9 +59,24 @@ class HttpFailureMonitor {
     return note;
   }
 
-  void release() {
+  /// Whether the app already records its requests, asked without turning anything on.
+  Future<bool> alreadyOn() async {
+    final service = _service();
+    if (service == null || !_live()) return false;
+    try {
+      for (final id in await _discover(service)) {
+        if ((await service.httpEnableTimelineLogging(id).timeout(_callLimit)).enabled) return true;
+      }
+    } on Object {
+      return false;
+    }
+    return false;
+  }
+
+  void release({bool enabled = true}) {
     if (_holds == 0) return;
     _holds--;
+    if (!enabled && _passive > 0) _passive--;
     if (_holds > 0) return;
     _timer?.cancel();
     _timer = null;
@@ -66,6 +84,7 @@ class HttpFailureMonitor {
 
   void dispose() {
     _holds = 0;
+    _passive = 0;
     _timer?.cancel();
     _timer = null;
   }
@@ -106,6 +125,7 @@ class HttpFailureMonitor {
   }
 
   Future<void> _enableLogging(VmService service, String isolateId) async {
+    if (_holds <= _passive) return;
     try {
       final state = await service.httpEnableTimelineLogging(isolateId).timeout(_callLimit);
       if (!state.enabled) await service.httpEnableTimelineLogging(isolateId, true).timeout(_callLimit);

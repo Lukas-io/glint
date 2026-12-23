@@ -16,7 +16,6 @@ import '../tool.dart';
 import '../tool_args.dart';
 import '../xctest_start.dart';
 import '../update_notice.dart';
-import '../watch_conditions.dart' show AlertsCondition;
 import '../watch_registry.dart' show WatchRegistry;
 
 /// How long attach waits for a runner start before replying; a warm start is up well inside it.
@@ -118,7 +117,7 @@ class AttachTool extends GlintTool {
             ),
             'observe': Schema.bool(
               description:
-                  'Attach for reading only, for an app on a device a person is using: get_scene, logs, screenshots, watch and wait_for work; taps, typing, scrolls, hot_reload and anything else that changes the app are refused (observeOnly). Takes no device claim and arms a watch for new app errors. Default false.',
+                  'Attach for reading only, for an app on a device a person is using: get_scene, logs, screenshots, watch and wait_for work; taps, typing, scrolls, hot_reload and anything else that changes the app are refused (observeOnly). Takes no device claim. Default false.',
             ),
             'showTouches': Schema.bool(
               description:
@@ -141,16 +140,12 @@ class AttachTool extends GlintTool {
     final observe = argBool(args, 'observe') ?? false;
     var response = await _attach(session, request);
     if (!response.isError && argBool(args, 'dryRun') != true) {
-      if (observe) {
-        response = await _armObserve(session, response);
-        if (showTouches != null) {
-          response =
-              response.addWarnings(['showTouches is ignored with observe:true: an observed app is never changed']);
-        }
-      } else {
+      if (!observe) {
         response = await _showTouches(session, showTouches, response);
-        response = _disarmObserve(session, response);
+      } else if (showTouches != null) {
+        response = response.addWarnings(['showTouches is ignored with observe:true: an observed app is never changed']);
       }
+      response = _announceWatcher(session, response, observe: observe);
     }
     if (response.isError || session.updateNoticeShown) return response;
     final notice = updateNotice();
@@ -714,6 +709,7 @@ class AttachTool extends GlintTool {
         ..projectDir = projectDir
         ..observeOnly = observe;
       session.markOwnedApp([package, bundleId]);
+      session.watches.identified(session.active!);
 
       // Remember this attach so a future cold start can relaunch it.
       final appKey = package ?? _basename(projectDir) ?? link?.appName;
@@ -832,39 +828,33 @@ class AttachTool extends GlintTool {
     }
   }
 
-  /// Arms an errors watch on the observed app and adds its events file and tail line to the attach reply.
-  Future<StructuredResponse> _armObserve(GlintSession session, StructuredResponse response) async {
+  /// Says the automatic errors watcher is on, how to be woken by it, and which earlier watches resumed.
+  StructuredResponse _announceWatcher(GlintSession session, StructuredResponse response, {required bool observe}) {
     final app = session.active;
     if (app == null) return response;
-    if (app.deviceMode) {
-      return response
-          .addWarnings(['device mode has no Flutter VM, so no error watch is armed; screenshots still work']);
-    }
     final registry = session.watches;
-    final existing = registry.active.where((w) => identical(w.app, app) && w.label == _observeLabel).firstOrNull;
-    final watch = existing ??
-        (await registry.add(
-          app,
-          conditions: const [AlertsCondition.errors()],
-          label: _observeLabel,
-          once: false,
-          timeoutMs: WatchRegistry.maxTimeoutMs,
-        ))
-            .watch;
+    if (app.deviceMode) {
+      return observe
+          ? response.addWarnings(['device mode has no Flutter VM, so no error watch is armed; screenshots still work'])
+          : response;
+    }
+    final resumed = registry.takeResumed();
+    final resumedLine = resumed.isEmpty ? '' : '\nresumed watches: ${resumed.join(', ')}';
+    if (!registry.autoCovers(app)) {
+      return response.copyWith(summary: '${response.summary}\nerror watcher off for this app (cancelled)$resumedLine');
+    }
     final path = registry.events.path;
     final monitor = 'tail -n0 -F $path';
     return response.copyWith(
-      summary: '${response.summary}\nobserve only: ${watch.id} watches for new app errors, events in $path',
-      nextSteps: [...response.nextSteps, 'run `$monitor` as a background monitor; each line is one new error'],
+      summary: '${response.summary}\nerror watcher on (watch "${WatchRegistry.autoId}")$resumedLine',
+      nextSteps: [...response.nextSteps, 'to be woken while idle, run in the background: $monitor'],
       data: {
         ...?response.data,
-        'observe': true,
-        'errorsWatch': {'watch': watch.id, 'eventsFile': path, 'monitor': monitor},
+        'errorsWatch': {'watch': WatchRegistry.autoId, 'eventsFile': path, 'monitor': monitor},
+        if (resumed.isNotEmpty) 'resumedWatches': resumed,
       },
     );
   }
-
-  static const _observeLabel = 'observe';
 
   /// observe:true only reads what already runs, so anything that would start an app or a device is refused.
   StructuredResponse _observeNeedsRunningApp(String what) => StructuredResponse.error(
@@ -875,26 +865,6 @@ class AttachTool extends GlintTool {
           'or attach without observe to let glint launch it',
         ],
       );
-
-  /// Cancels the errors watch an earlier observe attach armed on the active app, now that it is attached to drive, and says so in the reply.
-  StructuredResponse _disarmObserve(GlintSession session, StructuredResponse response) {
-    final app = session.active;
-    if (app == null) return response;
-    final registry = session.watches;
-    final leftover = registry.active.where((w) => identical(w.app, app) && w.label == _observeLabel).toList();
-    if (leftover.isEmpty) return response;
-    for (final w in leftover) {
-      registry.cancel(w.id);
-    }
-    return response.copyWith(
-      summary: '${response.summary}\nno longer observe only: cancelled the observe errors watch '
-          '${leftover.map((w) => w.id).join(', ')}',
-      nextSteps: [
-        ...response.nextSteps,
-        'for new app errors use hot_reload (reports them) or watch conditions:[{errors:true}]',
-      ],
-    );
-  }
 
   /// Hands the background runner start to [app] and waits a moment for it, so a warm start serves the first read; the warning to show when it is not ready, else null.
   Future<String?> _followNativeRunner(AppSession app, NativeRunnerStart start,

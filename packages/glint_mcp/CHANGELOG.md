@@ -4,6 +4,7 @@ Versions follow semver; before 1.0 a minor bump may break things.
 
 ## [Unreleased]
 
+- Adds an errors watcher on every attach and keeps watches across relaunches. (#339)
 - Adds new app errors and crashes to every reply's `warnings`, with no setup.
 
 ## [0.7.1] - 2026-11-08

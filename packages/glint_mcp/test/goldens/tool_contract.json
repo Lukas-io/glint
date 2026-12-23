@@ -72,7 +72,7 @@
       },
       "observe": {
         "type": "boolean",
-        "description": "Attach for reading only, for an app on a device a person is using: get_scene, logs, screenshots, watch and wait_for work; taps, typing, scrolls, hot_reload and anything else that changes the app are refused (observeOnly). Takes no device claim and arms a watch for new app errors. Default false."
+        "description": "Attach for reading only, for an app on a device a person is using: get_scene, logs, screenshots, watch and wait_for work; taps, typing, scrolls, hot_reload and anything else that changes the app are refused (observeOnly). Takes no device claim. Default false."
       },
       "showTouches": {
         "type": "boolean",

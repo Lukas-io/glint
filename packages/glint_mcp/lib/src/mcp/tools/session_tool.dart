@@ -244,6 +244,7 @@ class SessionTool extends GlintTool {
         if (session.launchedAppFor(a.id) != null) a
     ];
     for (final a in targets) {
+      session.watches.detached(a);
       await session.detach(deviceId: a.id);
     }
 
