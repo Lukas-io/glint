@@ -358,11 +358,18 @@ FutureOr<CallToolResult> _historyGet({
     final reqBlob = storedReq ?? indexedReq;
     final respBlob = storedResp ?? indexedResp;
     final bodyState = SessionStateView.of(sid);
+    final unread = includeBodies ? const <String>{} : dao.readableSides(sid, id);
     final settled = !bodyState.canGenerateTraffic && !bodyState.capturedElsewhere;
-    final reqStatus =
-        bodyStatusFor(row: row, which: 'request', hasBytes: reqBlob != null && reqBlob.isNotEmpty, settled: settled);
-    final respStatus =
-        bodyStatusFor(row: row, which: 'response', hasBytes: respBlob != null && respBlob.isNotEmpty, settled: settled);
+    final reqStatus = bodyStatusFor(
+        row: row,
+        which: 'request',
+        hasBytes: unread.contains('request') || (reqBlob?.isNotEmpty ?? false),
+        settled: settled);
+    final respStatus = bodyStatusFor(
+        row: row,
+        which: 'response',
+        hasBytes: unread.contains('response') || (respBlob?.isNotEmpty ?? false),
+        settled: settled);
     final reqBody = readableBodyJson(reqBlob, reqCt, maxBytes: maxBytes);
     final respBody = readableBodyJson(respBlob, respCt, maxBytes: maxBytes);
 

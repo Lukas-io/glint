@@ -617,6 +617,15 @@ class CapturesDao {
     return text == null || text.isEmpty ? null : utf8.encode(text);
   }
 
+  /// The sides of a request that can still be read, from a body row or from indexed text.
+  Set<String> readableSides(int sessionId, String vmId) => {
+        for (final which in const ['request', 'response'])
+          if (_db.select('SELECT 1 FROM http_bodies WHERE session_id=? AND vm_id=? AND which=? AND size > 0',
+                  [sessionId, vmId, which]).isNotEmpty ||
+              getIndexedText(sessionId, vmId, which) != null)
+            which,
+      };
+
   void upsertSocket(
     int sessionId,
     SocketStatistic s, {
@@ -1830,15 +1839,21 @@ class CapturesDao {
   /// Drops bodies and their indexed text for matching requests, keeping the rows and URLs; [olderThanMs] matches requests of the same session that started before it.
   ({int purged, int textPurged, Set<int> sessions}) purgeBodies({int? sessionId, int? olderThanMs}) => transaction(() {
         final (where, params, _) = _bodyPurgeWhere(sessionId, olderThanMs);
-        final withBodies = _db.select('SELECT DISTINCT session_id, vm_id FROM http_bodies$where', params);
+        final withBodies = _db.select('SELECT DISTINCT session_id, vm_id, which FROM http_bodies$where', params);
         final textOnly = _indexedTextWithoutBody(sessionId, olderThanMs);
         final before = _db.select('SELECT COUNT(*) AS n FROM http_bodies$where', params).first['n'] as int;
         _db.execute('DELETE FROM http_bodies$where', params);
-        final targets = {
-          for (final t in [...withBodies, ...textOnly])
-            (t['session_id'] as int, t['vm_id'] as String): const {'request', 'response'},
-        };
-        _forgetBodies(targets, purgedBodyMarker);
+        final targets = <(int, String), Set<String>>{};
+        for (final t in withBodies) {
+          targets.putIfAbsent((t['session_id'] as int, t['vm_id'] as String), () => {}).add(t['which'] as String);
+        }
+        for (final t in textOnly) {
+          targets.putIfAbsent((t['session_id'] as int, t['vm_id'] as String), () => {}).addAll([
+            if (t['has_request'] == 1) 'request',
+            if (t['has_response'] == 1) 'response',
+          ]);
+        }
+        _forgetBodies(targets, purgedBody);
         collectOrphanBlobs();
         _db.execute('DELETE FROM http_search WHERE rowid NOT IN (SELECT rowid FROM http_search_map)');
         return (
@@ -1864,7 +1879,8 @@ class CapturesDao {
       params.add(olderThanMs * 1000);
     }
     return _db.select(
-      'SELECT m.session_id AS session_id, m.vm_id AS vm_id '
+      "SELECT m.session_id AS session_id, m.vm_id AS vm_id, s.content_request <> '' AS has_request, "
+      "s.content_response <> '' AS has_response "
       'FROM http_search_map m JOIN http_search s ON s.rowid = m.rowid '
       "WHERE (s.content_request <> '' OR s.content_response <> '') "
       'AND NOT EXISTS (SELECT 1 FROM http_bodies b WHERE b.session_id = m.session_id AND b.vm_id = m.vm_id)'
@@ -1873,12 +1889,15 @@ class CapturesDao {
     );
   }
 
-  /// Marks requests as having lost the given sides for the reason in [marker] and blanks that indexed text, keeping the URL.
-  void _forgetBodies(Map<(int, String), Set<String>> requests, int marker) {
+  /// Records that the given sides of each request were removed for [reason] and blanks that indexed text, keeping the URL.
+  void _forgetBodies(Map<(int, String), Set<String>> requests, int reason) {
     for (final MapEntry(key: (sid, vmId), value: sides) in requests.entries) {
+      final mask = sides.fold(0, (bits, which) => bits | 3 << removalShift(which));
+      final marks = sides.fold(0, (bits, which) => bits | reason << removalShift(which));
       _db.execute(
-        'UPDATE http_requests SET bodies_fetched=0, body_fetch_attempts=? WHERE session_id=? AND vm_id=?',
-        [marker, sid, vmId],
+        'UPDATE http_requests SET bodies_fetched=0, '
+        'body_fetch_attempts=-((MAX(-body_fetch_attempts, 0) & ~?) | ?) WHERE session_id=? AND vm_id=?',
+        [mask, marks, sid, vmId],
       );
       for (final which in sides) {
         _blankIndexedText(sid, vmId, which);
@@ -2014,7 +2033,7 @@ class CapturesDao {
     _db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
     final tempStore = _db.select('PRAGMA temp_store').first['temp_store'] as int;
     // The bundled SQLite defaults temp files to memory, which would hold a whole copy of the DB in RAM.
-    _db.execute('PRAGMA temp_store = FILE');
+    if (!CapturesDatabase.instance.isEphemeral) _db.execute('PRAGMA temp_store = FILE');
     try {
       _db.execute('VACUUM');
     } finally {
@@ -2093,7 +2112,7 @@ class CapturesDao {
       } finally {
         delete.close();
       }
-      _forgetBodies(lost, evictedBodyMarker);
+      _forgetBodies(lost, evictedBody);
       return (
         dropped: dropped,
         bytesFreed: units.fold(0, (sum, unit) => sum + unit.size),
