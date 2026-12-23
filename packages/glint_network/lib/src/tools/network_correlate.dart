@@ -9,6 +9,7 @@ import '../storage/plaintext_index.dart';
 import '../util/filters.dart';
 import 'error_kind.dart';
 import 'result.dart';
+import '../util/mocked.dart';
 
 const int _kMaxSessions = 8;
 const int _kPerSessionHardMax = 500;
@@ -179,6 +180,7 @@ FutureOr<CallToolResult> networkCorrelate(CallToolRequest request) async {
   for (final row in allMatches) {
     final sid = row['session_id'] as int;
     final startUs = row['start_us'] as int?;
+    final stored = CapturesDao().getHttpRequest(sid, '${row['vm_id']}');
     perSessionMatches[sid]!.add({
       'sessionId': sid,
       if (perSessionAppName[sid] != null) 'appName': perSessionAppName[sid],
@@ -187,6 +189,8 @@ FutureOr<CallToolResult> networkCorrelate(CallToolRequest request) async {
       if (row['method'] != null) 'method': row['method'],
       if (row['url'] != null) 'url': row['url'],
       if (row['status_code'] != null) 'statusCode': row['status_code'],
+      if (stored == null ? null : mockMarkerOfRow(stored) case final mocked?) 'mocked': mocked,
+      if (stored == null ? null : delayMarkerOfRow(stored) case final delayed?) 'delayed': delayed,
       if (startUs != null) 'startTimeMs': startUs ~/ 1000,
       if (row['snippet'] != null) 'snippet': row['snippet'],
     });
@@ -313,6 +317,8 @@ FutureOr<CallToolResult> networkCorrelate(CallToolRequest request) async {
                 if (m['method'] != null) 'method': m['method'],
                 if (m['url'] != null) 'url': m['url'],
                 if (m['statusCode'] != null) 'statusCode': m['statusCode'],
+                if (m['mocked'] != null) 'mocked': m['mocked'],
+                if (m['delayed'] != null) 'delayed': m['delayed'],
                 if (m['startTimeMs'] != null) 'startTimeMs': m['startTimeMs'],
               },
           ],

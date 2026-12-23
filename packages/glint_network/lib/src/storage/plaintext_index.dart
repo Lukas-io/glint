@@ -71,10 +71,7 @@ class PlaintextIndex {
       if (seen[vmId] == true) continue;
       String? request;
       String? response;
-      for (final b in raw.select(
-        'SELECT which, bytes FROM http_bodies WHERE session_id=? AND vm_id=?',
-        [sessionId, vmId],
-      )) {
+      for (final b in CapturesDao().bodyRows(sessionId, vmId)) {
         final text = plaintextFor(b['bytes'] as Uint8List?, storedContentType(_row(row), b['which'] as String), scheme);
         if (b['which'] == 'request') {
           request = text;

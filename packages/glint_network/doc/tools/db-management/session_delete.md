@@ -9,6 +9,7 @@ when_to_use: When freeing disk space by removing sessions no longer worth keepin
 - The session is still capturing: call `network_detach` first. Delete refuses (`errorKind: "session_in_use"`) any session attached in this server, however many are attached, and any session another live server process sharing the DB still captures into (`session_list` shows it as `status: "live"` with `capturedElsewhere: true`).
 - You want to keep metadata but drop bodies — use `bodies_purge` instead.
 - You're not sure — call without `confirm:true` first for a dry-run that shows what would be deleted (counts included).
+- A confirmed delete also removes the `captures.db.pre-v*.bak` backups that hold the session; the dry run lists them in `backupsToDelete`.
 - The user might want it later — consider `session_export id:<n> format:"har"` as a backup first.
 
 ## Use this when

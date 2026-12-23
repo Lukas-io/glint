@@ -81,6 +81,10 @@ The index below is by **use case** ("I want to do X — which tool?"). Some tool
 - [`ws_list`](tools/websockets/ws_list.md): connections with url, state, close code and reason, message counts and bytes. Read from dart:io's timeline, nothing added to the app.
 - [`ws_get`](tools/websockets/ws_get.md): one connection's message timeline (direction, type, size; no contents).
 
+### [Making an endpoint fail or answer](tools/mocking/)
+- [`network_mock`](tools/mocking/network_mock.md): fail, delay or answer one exact endpoint of the running debug app.
+- [`network_unmock`](tools/mocking/network_unmock.md): list the rules, remove one or all.
+
 ### [Power user / ad-hoc queries](tools/power/)
 - [`network_query`](tools/power/network_query.md) — read-only SQL escape hatch (BLOB-safe, cell-capped, 500-row cap).
 - [`network_correlate`](tools/power/network_correlate.md) — find matching requests across 2+ sessions (webhook originator + receiver pattern). Requires explicit `sessionIds:[int]`.
@@ -126,6 +130,7 @@ For `--capabilities` / `--disable` startup flags — the tools each capability g
 | `sockets` | `socket_list`, `socket_get`, `socket_clear` |
 | `websockets` | `ws_list`, `ws_get` |
 | `logs` | `logs_tail`, `logs_clear` |
+| `mock` | `network_mock`, `network_unmock` |
 | `http` or `logs` | `correlate_at` |
 | `alerts` | `alerts_drain`, `alerts_peek`, `alerts_config`, `alerts_clear`, `alert_patterns` |
 | `search` | `network_search`, `network_correlate` |

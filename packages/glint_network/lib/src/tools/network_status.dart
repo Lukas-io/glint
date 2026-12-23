@@ -4,7 +4,9 @@ import 'dart:async';
 import 'package:dart_mcp/server.dart';
 import 'package:path/path.dart' as p;
 
+import '../mock/mock_engine.dart';
 import '../config/capabilities.dart';
+import '../install/self_install.dart';
 import '../state/session.dart';
 import '../state/continuation.dart';
 import '../storage/captures_db.dart';
@@ -97,7 +99,7 @@ FutureOr<CallToolResult> networkStatus(
   ];
 
   final out = <String, Object?>{
-    'mcp': _buildMcpBlock(),
+    'mcp': {..._buildMcpBlock(), 'install': await installStatus()},
     'attachedCount': registry.attachedCount,
     'attached': attachedList,
     // RC4: apps that died while attached — their sessions auto-ended, so
@@ -305,6 +307,9 @@ FutureOr<CallToolResult> networkStatus(
       out['continuation'] = cont;
     }
   }
+
+  final mocks = await MockEngine.instance.statusOf(registry.attached.values);
+  if (mocks.isNotEmpty) out['mocks'] = mocks;
 
   out['nextSteps'] = _suggestNextSteps(registry, session, out);
 

@@ -61,6 +61,7 @@ agent that sees an unknown kind treats it as `internal`.
 | `capability_disabled` | tool gated off | enable it / use another tool |
 | `timeout` | ran past the per-tool deadline, or the work is already in progress elsewhere | narrow it, or wait and retry |
 | `unresponsive_db` | captures.db stayed locked by another process | close the other server / use another data dir |
+| `storage_unavailable` | SQLite could not be loaded, so nothing can be stored | install the system library named in `nextSteps`, then restart the MCP client |
 | `session_in_use` | the session is still capturing, here or in another server process on the same DB | detach it first (where it is captured), then retry |
 | `legacy_name` | started through a retired flutter_network_mcp name; nothing is captured | rename what `nextSteps` lists, restart the agent host |
 | `internal` | unexpected | report |

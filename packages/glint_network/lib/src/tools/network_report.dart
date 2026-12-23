@@ -75,7 +75,9 @@ FutureOr<CallToolResult> networkReport(CallToolRequest request) async {
         'count': e['count'],
         'errorRate': e['errorRate'],
         'p95LatencyMs': e['p95LatencyMs'],
+        if (e['mocked'] != null) 'mocked': e['mocked'],
       };
+  final mockedTotal = endpoints.fold<int>(0, (s, e) => s + ((e['mocked'] as int?) ?? 0));
 
   final topErrors = errorHotspots.take(3).map(trim).toList();
   final topSlow = slowest.where((e) => (e['p95LatencyMs'] as int?) != null).take(3).map(trim).toList();
@@ -136,6 +138,9 @@ FutureOr<CallToolResult> networkReport(CallToolRequest request) async {
     'summary': headline,
     'sessionId': sid,
     'totalRequests': totalRequests,
+    if (mockedTotal > 0) 'mockedRequests': mockedTotal,
+    if (mockedTotal > 0)
+      'warnings': ['$mockedTotal of these requests were mocked by glint, so their results are not the server\'s.'],
     'distinctEndpoints': endpoints.length,
     'errorHotspots': topErrors,
     'slowestEndpoints': topSlow,

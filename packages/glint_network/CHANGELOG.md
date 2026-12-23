@@ -5,6 +5,23 @@ Versions follow semver; before 1.0 a minor bump may break things.
 ## [Unreleased]
 
 - **Breaking:** Retires `flutter_network_mcp`; use `glint_network` and `GLINT_NETWORK_*`.
+- Adds `network_mock` and `network_unmock` to fail, delay or answer one endpoint in a debug app.
+- Changes the size cap to give bodies, logs and request data their own share. (#340)
+- Changes storage to keep each distinct body once, so the cap holds far more history. (#340)
+- Adds `bodyStatus` values `evicted` and `purged`, with a reason and next step. (#340)
+- Adds `search-index` as a body source when only the indexed text is left. (#340)
+- Fixes `bodies_purge` leaving body text searchable after the body was already gone. (#340)
+- Fixes the size cap evicting again when `VACUUM` could not run. (#340)
+- Fixes search and eviction writes being left half done by a crash. (#340)
+- Improves `db_vacuum` memory use on large databases. (#340)
+
+## [0.14.0] - 2026-12-23
+
+- Fixes history, search and alerts missing nearly all traffic after attach.
+- Fixes responses slower than 3 seconds saved empty or cut off.
+- Fixes startup on Linux, including installs from `dart pub global activate`.
+- Fixes `glint_network install` failing for a pub.dev install.
+- Adds automatic native install after a `pub global activate` start, shown in `network_status`.
 
 ## [0.13.3] - 2026-11-08
 

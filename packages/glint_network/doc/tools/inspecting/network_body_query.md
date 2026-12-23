@@ -18,7 +18,7 @@ when_to_use: When you're on one large body and need a field deep inside it, with
 
 ## How it works
 
-Fetches the full body the same way as `network_body` (live VM with a DB fallback, or history), then runs exactly one of two modes. A body with no bytes returns a normal reply with `totalSize:0` and a `bodyStatus` (`empty`, `pending`, or `unavailable`) instead of matches.
+Fetches the full body the same way as `network_body` (live VM with a DB fallback, or history), then runs exactly one of two modes. A body with no bytes returns a normal reply with `totalSize:0` and a `bodyStatus` (`empty`, `pending`, `evicted`, `purged`, or `unavailable`) instead of matches.
 
 Body decryption: when `session_configure bodyDecryption:{...}` is on, grep and jsonPath run on the decrypted plaintext and the reply carries `decrypted:true`. A body that does not fit the scheme is queried as captured, with `decrypted:false` and `decryptionFailed:"<reason>"` (never an error).
 

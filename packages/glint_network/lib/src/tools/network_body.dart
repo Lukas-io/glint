@@ -115,6 +115,7 @@ FutureOr<CallToolResult> networkBody(CallToolRequest request) async {
         : 'Returned bytes $start–$end of $total for $which body of $id (${decoded?.encoding ?? "n/a"}); call again with offset:$nextOffset for more.';
 
     final warnings = <String>[];
+    if (source == searchIndexSource) warnings.add(searchIndexWarning);
     if (source == 'live-db-fallback') {
       warnings.add(
         'Live body fetch failed (VM unresponsive or request gone); returned '

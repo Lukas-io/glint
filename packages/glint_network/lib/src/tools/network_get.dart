@@ -15,6 +15,7 @@ import '../util/guidance.dart';
 import 'error_kind.dart';
 import 'result.dart';
 import 'body_fetch.dart';
+import '../util/mocked.dart';
 
 final networkGetTool = Tool(
   name: 'network_get',
@@ -296,12 +297,15 @@ CallToolResult _buildLiveResponse({
     hasError: warnings.any((w) => w.contains('error')),
   );
 
+  final liveMocked = mockMarkerOf(r);
   return jsonResult({
     'source': 'live',
     'scope': scope.toBlock(),
     'sessionId': scope.sessionId,
     if (isolateId != null) 'isolateId': isolateId,
-    'summary': summary,
+    'summary': liveMocked == null ? summary : 'MOCKED by glint ($liveMocked). $summary',
+    if (liveMocked != null) 'mocked': liveMocked,
+    if (delayMarkerOf(r) case final delayed?) 'delayed': delayed,
     'id': r.id,
     'method': r.method,
     'uri': r.uri.toString(),
@@ -351,8 +355,25 @@ FutureOr<CallToolResult> _historyGet({
     final respHeaders = _parseHeaders(row['response_headers_json']);
     final reqCt = storedContentType(row, 'request');
     final respCt = storedContentType(row, 'response');
-    final reqBlob = includeBodies ? dao.getBody(sid, id, 'request') : null;
-    final respBlob = includeBodies ? dao.getBody(sid, id, 'response') : null;
+    final storedReq = includeBodies ? dao.getBody(sid, id, 'request') : null;
+    final storedResp = includeBodies ? dao.getBody(sid, id, 'response') : null;
+    final indexedReq = includeBodies && storedReq == null ? dao.getIndexedText(sid, id, 'request') : null;
+    final indexedResp = includeBodies && storedResp == null ? dao.getIndexedText(sid, id, 'response') : null;
+    final reqBlob = storedReq ?? indexedReq;
+    final respBlob = storedResp ?? indexedResp;
+    final bodyState = SessionStateView.of(sid);
+    final unread = includeBodies ? const <String>{} : dao.readableSides(sid, id);
+    final settled = !bodyState.canGenerateTraffic && !bodyState.capturedElsewhere;
+    final reqStatus = bodyStatusFor(
+        row: row,
+        which: 'request',
+        hasBytes: unread.contains('request') || (reqBlob?.isNotEmpty ?? false),
+        settled: settled);
+    final respStatus = bodyStatusFor(
+        row: row,
+        which: 'response',
+        hasBytes: unread.contains('response') || (respBlob?.isNotEmpty ?? false),
+        settled: settled);
     final reqBody = readableBodyJson(reqBlob, reqCt, maxBytes: maxBytes);
     final respBody = readableBodyJson(respBlob, respCt, maxBytes: maxBytes);
 
@@ -365,7 +386,8 @@ FutureOr<CallToolResult> _historyGet({
       if (reqHeaders != null)
         'headers': truncateHeaders(reqHeaders, maxValueBytes: headerTruncateBytes, redactNames: redactNames),
       ...sizeFields(row['request_size'] as int?),
-      ...bodyStatusFor(row: row, which: 'request', hasBytes: reqBlob != null && reqBlob.isNotEmpty),
+      ...reqStatus,
+      if (indexedReq != null) 'bodySource': searchIndexSource,
       if (reqBody != null) 'body': reqBody,
     };
     // D7/F22: surface the persisted redirect chain.
@@ -377,7 +399,8 @@ FutureOr<CallToolResult> _historyGet({
       if (respHeaders != null)
         'headers': truncateHeaders(respHeaders, maxValueBytes: headerTruncateBytes, redactNames: redactNames),
       ...sizeFields(row['response_size'] as int?),
-      ...bodyStatusFor(row: row, which: 'response', hasBytes: respBlob != null && respBlob.isNotEmpty),
+      ...respStatus,
+      if (indexedResp != null) 'bodySource': searchIndexSource,
       if (respBody != null) 'body': respBody,
     };
 
@@ -392,20 +415,18 @@ FutureOr<CallToolResult> _historyGet({
     if (degradedFrom != null) {
       warnings.insert(0, degradedFrom);
     }
-    if (reqBlob == null || (respBlob == null && row['response_size'] != null)) {
-      // D1/F12: "still backfilling" is only true while the capture runs; for
-      // an ended session the body is simply gone.
-      final bodyState = SessionStateView.of(scope.sessionId);
-      final why = bodyState.canGenerateTraffic
-          ? 'not persisted yet (writer may still be backfilling)'
-          : bodyState.capturedElsewhere
-              ? 'not persisted yet (another server process captures this session and may still be backfilling)'
-              : 'was never captured before the session ${bodyState.isEnded ? "ended" : "was interrupted"}';
-      if (reqBlob == null && includeBodies) {
-        warnings.add('Request body $why.');
-      }
-      if (respBlob == null && includeBodies && row['response_size'] != null) {
-        warnings.add('Response body $why.');
+    if (indexedReq != null || indexedResp != null) warnings.add(searchIndexWarning);
+    if (includeBodies) {
+      final pendingWhy = bodyState.capturedElsewhere
+          ? 'not persisted yet (another server process captures this session and may still be backfilling)'
+          : 'not persisted yet (writer may still be backfilling)';
+      for (final (label, status) in [('Request', reqStatus), ('Response', respStatus)]) {
+        switch (status['bodyStatus']) {
+          case 'pending':
+            warnings.add('$label body $pendingWhy.');
+          case 'evicted' || 'purged' || 'unavailable':
+            warnings.add('$label body: ${status['reason']} ${status['nextStep']}');
+        }
       }
     }
 
@@ -422,13 +443,16 @@ FutureOr<CallToolResult> _historyGet({
       hasError: hasError,
     );
 
+    final historyMocked = mockMarkerOfRow(row);
     return jsonResult({
       'source': degradedFrom != null ? 'live-db-fallback' : 'history',
       if (degradedFrom != null) 'degraded': true,
       'scope': scope.toBlock(),
       'sessionId': sid,
       if (row['isolate_id'] != null) 'isolateId': row['isolate_id'],
-      'summary': summary,
+      'summary': historyMocked == null ? summary : 'MOCKED by glint ($historyMocked). $summary',
+      if (historyMocked != null) 'mocked': historyMocked,
+      if (delayMarkerOfRow(row) case final delayed?) 'delayed': delayed,
       'id': id,
       'method': row['method'],
       'uri': row['url'],

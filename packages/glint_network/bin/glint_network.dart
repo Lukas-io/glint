@@ -4,18 +4,24 @@ import 'dart:io' as io;
 import 'package:args/args.dart';
 import 'package:dart_mcp/server.dart' show MCPServer;
 import 'package:glint_core/glint_core.dart' show ProcessRegistry, watchParentDeath;
+import 'package:glint_network/src/storage/body_store.dart';
 import 'package:glint_network/src/auto_attach.dart';
 import 'package:glint_network/src/config/auto_attach_config.dart';
 import 'package:glint_network/src/config/capabilities.dart';
 import 'package:glint_network/src/install/install.dart';
+import 'package:glint_network/src/install/self_install.dart';
+import 'package:glint_network/src/install/sqlite_handoff.dart';
 import 'package:glint_network/src/install/setup.dart';
 import 'package:glint_network/src/install/update.dart';
+import 'package:glint_network/src/mock/mock_engine.dart';
 import 'package:glint_network/src/server.dart';
 import 'package:glint_network/src/session_migrator.dart';
 import 'package:glint_network/src/alerts/alert_retention.dart';
 import 'package:glint_network/src/state/session.dart';
 import 'package:glint_network/src/storage/captures_db.dart';
 import 'package:glint_network/src/storage/database.dart';
+import 'package:glint_network/src/storage/sqlite_runtime.dart';
+import 'package:glint_network/src/storage_unavailable_server.dart';
 import 'package:glint_network/src/telemetry/audit_subcommand.dart';
 import 'package:glint_network/src/telemetry/usage_reporter.dart';
 import 'package:glint_network/src/telemetry/usage_subcommand.dart';
@@ -25,6 +31,7 @@ import 'package:glint_network/src/update/update_check.dart';
 import 'package:glint_network/src/version.dart';
 import 'package:glint_network/src/vm/dtd_discovery.dart';
 import 'package:path/path.dart' as p;
+import 'package:sqlite3/sqlite3.dart' as sql;
 import 'package:glint_network/src/util/network_env.dart';
 import 'package:glint_network/src/util/legacy_install.dart';
 
@@ -56,6 +63,23 @@ Future<void> main(List<String> args) async {
 Future<void> _runMain(List<String> args) async {
   final legacyNotice = legacyUse.notice;
   if (legacyNotice != null) io.stderr.writeln('glint_network: $legacyNotice');
+  if (args.firstOrNull == storageCheckCommand) {
+    io.exitCode = ensureSqlite() ? 0 : 70;
+    return;
+  }
+  const worksWithoutStorage = {'install', 'update', 'setup', '--help', '-h'};
+  if (!worksWithoutStorage.contains(args.firstOrNull) && !ensureSqlite()) {
+    final isSubcommand = !(args.firstOrNull?.startsWith('-') ?? true);
+    final reason = await handOffForSqlite(args, serving: !isSubcommand);
+    io.stderr.writeln('glint_network: SQLite could not be loaded ($reason).');
+    if (isSubcommand) {
+      io.exitCode = 70;
+      return;
+    }
+    StorageUnavailableServer.stdio(reason: reason, build: storageBuildStatus);
+    return;
+  }
+
   // Subcommands short-circuit ArgParser. Keep this dispatch FIRST so a
   // typo on the main flags doesn't pre-empt `install` / `update`.
   if (args.isNotEmpty) {
@@ -71,22 +95,6 @@ Future<void> _runMain(List<String> args) async {
       case 'setup':
         return runSetup(args.skip(1).toList());
     }
-  }
-
-  // JIT-mode startup nudge. The standard `dart pub global activate -s git`
-  // install ships a snapshot wrapper that recompiles on every spawn (~1–2s
-  // cold), which the MCP host can race and mark the server "Failed to
-  // connect". `bool.fromEnvironment('dart.vm.product')` is the canonical
-  // AOT-vs-JIT check — true only when compiled with `dart compile exe`.
-  final envForNudge = networkEnv;
-  if (!isAotBuild && envForNudge['GLINT_NETWORK_NO_JIT_NUDGE']?.toLowerCase() != 'true') {
-    io.stderr.writeln(
-      'glint_network: running in JIT mode — slow cold-start may '
-      'cause MCP host handshake timeouts ("Failed to connect" on first '
-      'attach, then success on the next probe). Run '
-      '`glint_network install` once for sub-100ms native startup. '
-      '(Set GLINT_NETWORK_NO_JIT_NUDGE=true to silence.)',
-    );
   }
 
   final parser = ArgParser()
@@ -127,7 +135,7 @@ Future<void> _runMain(List<String> args) async {
       'capabilities',
       help: 'Comma-separated allowlist of categories to enable. Options: '
           'http, sockets, websockets, logs, alerts, search, sessions, sql, '
-          'admin. '
+          'admin, mock. '
           'Lifecycle (status/attach/detach) is always on. Falls back to '
           'GLINT_NETWORK_CAPABILITIES. Mutually exclusive with --disable.',
     )
@@ -254,6 +262,12 @@ Future<void> _runMain(List<String> args) async {
     // sqlite3 native errors throw their own types; corrupt DB throws on
     // first PRAGMA. Whatever the source, surface a clean error + exit
     // code 70 (EX_SOFTWARE) instead of crashing with a raw Dart stack.
+    if (e is sql.SqliteException && CapturesDatabase.isBusy(e)) {
+      io.stderr
+          .writeln('glint_network: captures.db is busy in another process; start again in a minute. (${e.message})');
+      io.exitCode = 75; // EX_TEMPFAIL
+      return;
+    }
     io.stderr.writeln(
       'glint_network: database open failed ($e). The DB may be '
       'corrupted or running a migration this binary version doesn\'t '
@@ -325,6 +339,8 @@ Future<void> _runMain(List<String> args) async {
   // Fire-and-forget: never blocks the MCP-host handshake, never throws.
   unawaited(UsageReporter.maybeAutoShip());
 
+  unawaited(startSelfInstall());
+
   // Optional: watch DTD for new apps and auto-attach. CLI flag takes
   // priority; env var fallback is GLINT_NETWORK_AUTO_ATTACH=app1,app2.
   // Value is a comma-separated allowlist of substring patterns. Empty /
@@ -382,6 +398,7 @@ Future<void> _runMain(List<String> args) async {
   // first sweep + hourly, independent of attach.
   if (!noPersist) {
     AlertRetention().start();
+    BodyStore.instance.start();
   }
 }
 
@@ -406,14 +423,21 @@ Future<void> _runMain(List<String> args) async {
 void _installLifecycleGuard(MCPServer server) {
   var exiting = false;
   void shutdown(String reason) {
-    if (exiting) io.exit(0);
+    if (exiting) return;
     exiting = true;
     io.stderr.writeln('glint_network: $reason — shutting down.');
-    try {
-      CapturesDatabase.instance.close();
-    } catch (_) {/* already closed or never opened */}
     Timer(const Duration(seconds: 8), () => io.exit(0));
-    ProcessRegistry.instance.stopAll().whenComplete(() => io.exit(0));
+    final released = MockEngine.instance.releaseAll().then((all) {
+      for (final m in all.nonNulls) {
+        if (m.failure != null) io.stderr.writeln('glint_network: ${m.count} mock(s) not removed: ${m.failure}');
+      }
+    });
+    Future.wait([released, ProcessRegistry.instance.stopAll()]).whenComplete(() {
+      try {
+        CapturesDatabase.instance.close();
+      } catch (_) {/* already closed or never opened */}
+      io.exit(0);
+    });
   }
 
   watchParentDeath(() => shutdown('the process that started glint_network exited'));
