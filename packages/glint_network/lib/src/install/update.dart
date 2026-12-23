@@ -1,5 +1,7 @@
 import 'dart:io' as io;
 
+import 'install_store.dart';
+import 'launch_origin.dart';
 import 'install.dart';
 import 'repo_layout.dart';
 
@@ -52,8 +54,7 @@ Future<void> runUpdate(List<String> args) async {
       'glint_network update: re-compiling (you previously ran '
       '`glint_network install`) …',
     );
-    await runInstall(const []);
-    if (io.exitCode != 0) {
+    if (await _installActivated() != 0) {
       io.stderr.writeln(
         'glint_network update: re-compile failed. The JIT wrapper '
         'is in place from `pub global activate` — restart your MCP host '
@@ -68,6 +69,23 @@ Future<void> runUpdate(List<String> args) async {
     'glint_network update: done. Restart your MCP host to load '
     'the new version.',
   );
+}
+
+/// Runs `install` through the launcher just activated, so the new version is built rather than this one.
+Future<int> _installActivated() async {
+  final cache = pubCacheDir();
+  if (cache == null) return 70;
+  try {
+    final install = await io.Process.start(
+      InstallStore(cache).launcherPath,
+      ['install'],
+      mode: io.ProcessStartMode.inheritStdio,
+      runInShell: io.Platform.isWindows,
+    );
+    return await install.exitCode;
+  } on io.ProcessException {
+    return 127;
+  }
 }
 
 /// Activates the latest pub.dev release, which also moves a git install over; `--overwrite` lets glint_network take over the `flutter_network_mcp` command still owned by the old package.
