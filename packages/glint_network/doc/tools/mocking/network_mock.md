@@ -33,12 +33,16 @@ when_to_use: You need to reach an error or loading state the backend will not pr
 - Another method on a mocked URL still reaches the server, streamed as it arrives. If it cannot, the app sees a closed connection instead of the real TLS, DNS or network error; the next reply names the error type.
 - On https, `response.certificate` is null for every response on a mocked URL, real ones of other methods included, so an app that pins through it rejects them.
 - Setting a mock walks the app's heap once to find its existing clients, which pauses the app (longer with a larger heap). Renewals do not; a new heap walk happens only after a restart or when a client glint does not know shows up.
+- A wrapper client from the app's `HttpOverrides` is mocked when its inner client comes from `HttpClient()`. One built with `super.createHttpClient` after the mock is set cannot be reached: its matching writes are refused; call `network_mock` again to adopt the clients that exist then. A client made per request cannot be mocked in such an app.
+- When a session moves to a restarted app, the rules are put back before the attach replies; requests sent in between were not covered.
 - Another glint_network server's live rule on the same method and endpoint is not replaced (`mock_conflict`).
 - A request blocked because the app replaced `HttpOverrides` or ran in a zone never starts, so it is not in the captured history; the next reply counts it.
 - Use a test account for payments.
 - If the app sets `HttpClient.enableTimelineLogging` to false, mocks still work but nothing is captured or marked, and an offline or lapsed rule fails every method on its URL.
 
 ## Reading the result
+
+A request that was only delayed is real: it carries `delayed`, not `mocked`.
 
 Mocked traffic carries `mocked: "<rule id> <action>"` in `network_list`, `network_get` and search, and a mocked count in summaries. Every reply carries `mocksActive`. The captured request headers hold `x-glint-mock`; the header is not sent to any server.
 
