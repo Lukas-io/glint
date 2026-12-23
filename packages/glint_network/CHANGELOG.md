@@ -4,6 +4,7 @@ Versions follow semver; before 1.0 a minor bump may break things.
 
 ## [Unreleased]
 
+- Fixes history, search and alerts missing nearly all traffic after attach.
 - Fixes startup on Linux, including installs from `dart pub global activate`.
 - Fixes `glint_network install` failing for a pub.dev install.
 - Adds automatic native install after a `pub global activate` start, shown in `network_status`.
