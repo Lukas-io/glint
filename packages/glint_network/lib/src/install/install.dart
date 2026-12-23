@@ -13,89 +13,122 @@ import '../version.dart';
 /// `glint_network install`: builds a native server with `dart build cli` and points the pub launcher at it, so later starts need no source, snapshot or package config. `--background` is the server's own quiet install, `--if-needed` reuses a finished build, `--keep-launcher` only builds.
 Future<void> runInstall(List<String> args) async {
   final background = args.contains('--background');
-  final cache = launchingPubCache() ?? pubCacheDir();
+  final cache = launchingPubCache() ?? InstallStore.running()?.pubCache ?? pubCacheDir();
   if (cache == null) {
     io.stderr.writeln('glint_network install: could not find the pub cache. Set PUB_CACHE or HOME and retry.');
     io.exitCode = 70;
     return;
   }
   final store = InstallStore(cache);
-  final lock = await store.lock(wait: !background);
-  if (lock == null) return;
-  final log = background ? io.File(store.logPath).openWrite() : null;
+  io.IOSink? log;
   void say(String line) => log == null ? io.stderr.writeln(line) : log.writeln(line);
   try {
-    await _install(store, args, say, log);
-  } finally {
-    await log?.close();
-    lock.closeSync();
+    final lock = await store.lock(wait: !background);
+    if (lock == null) return;
+    if (background) log = io.File(store.logPath).openWrite();
+    try {
+      await _install(store, args, say, log);
+    } finally {
+      await log?.close();
+      log = null;
+      lock.closeSync();
+    }
+  } on io.FileSystemException catch (e) {
+    if (!background) {
+      io.stderr.writeln('glint_network install: ${e.message} (${e.path}: ${e.osError?.message ?? 'unknown error'}).');
+    }
+    io.exitCode = 73;
   }
 }
 
 Future<void> _install(InstallStore store, List<String> args, void Function(String) say, io.IOSink? log) async {
   final background = args.contains('--background');
+  final rebuild = args.contains('--rebuild');
   final launcherBefore = store.readLauncher();
-  final stamp = store.stamp();
   final previous = store.readState();
-  final built = previous?.executable;
-  final current = previous?.status == InstallState.installed &&
-      built != null &&
-      io.File(built).existsSync() &&
-      (previous!.stamp == stamp || InstallStore.isNative(launcherBefore ?? ''));
-  if (current && args.contains('--if-needed')) return;
+  if (rebuild && !(previous?.sourceChanged ?? false)) return;
+  final stamp = rebuild ? store.rebuildStamp(previous!.source!) : store.stamp();
+  if (args.contains('--if-needed') && store.finishedBuild() != null) return;
   if (background &&
-      (InstallStore.isNative(launcherBefore ?? '') || (previous?.backsOff(stamp, DateTime.now()) ?? false))) {
+      ((!rebuild && InstallStore.isNative(launcherBefore ?? '')) ||
+          (previous?.backsOff(stamp, DateTime.now()) ?? false))) {
     return;
   }
 
   final failures = previous?.stamp == stamp ? previous!.failures + 1 : 1;
-  InstallState state(String status, {String? executable, String? reason}) => InstallState(
+  InstallState state(String status, {_Build? built, String? reason}) => InstallState(
       status: status,
       stamp: stamp,
       at: DateTime.now(),
       failures: status == InstallState.installed ? 0 : failures,
-      executable: executable,
-      reason: reason);
+      executable: built?.executable ?? previous?.executable,
+      reason: reason,
+      source: built?.source ?? previous?.source,
+      kind: built?.kind ?? previous?.kind,
+      builtAt: built?.at ?? previous?.builtAt,
+      dart: built?.dart ?? previous?.dart);
   store.writeState(state(InstallState.building));
+  final _Build built;
   try {
-    final executable = await _build(store, say, log);
+    built = await _build(store, previous, say, log);
     if (!args.contains('--keep-launcher')) {
-      _pointLaunchers(store, executable, launcherBefore, includeLegacy: !background && !args.contains('--if-needed'));
+      _pointLaunchers(store, built.executable, launcherBefore,
+          includeLegacy: !background && !args.contains('--if-needed'));
       _writeCompiledMarker();
     }
-    store.writeState(state(InstallState.installed, executable: executable));
-    store.deleteOtherBuilds(p.dirname(p.dirname(p.dirname(executable))));
-    say('glint_network install: done. Restart your MCP host to use the native server.');
+    store.writeState(state(InstallState.installed, built: built));
   } on Object catch (e) {
     final reason = e is StateError ? e.message : '$e';
     store.writeState(state(InstallState.failed, reason: reason));
     say('glint_network install: $reason. The launcher at ${store.launcherPath} is unchanged.');
     io.exitCode = 70;
+    return;
   }
+  try {
+    store.deleteOtherBuilds(p.dirname(p.dirname(p.dirname(built.executable))));
+  } on io.FileSystemException catch (e) {
+    say('glint_network install: could not remove older builds (${e.message}: ${e.path}).');
+  }
+  say('glint_network install: done. Restart your MCP host to use the native server.');
 }
 
-/// Builds into its own folder under the store and returns the executable; a failed build leaves nothing in use.
-Future<String> _build(InstallStore store, void Function(String) say, io.IOSink? log) async {
-  final source = _resolveSourcePath();
+typedef _Build = ({String executable, String source, String kind, DateTime at, String dart});
+
+/// Builds into its own folder under the store; a failed build or check removes that folder.
+Future<_Build> _build(InstallStore store, InstallState? previous, void Function(String) say, io.IOSink? log) async {
+  final source = _resolveSourcePath(previous);
   if (source == null) {
     throw StateError('could not locate the package source; run `dart pub global activate $packageName` first');
   }
-  final buildDir = p.join(store.root, '$packageVersion-${DateTime.now().millisecondsSinceEpoch}');
+  final started = DateTime.now();
+  final dart = dartExecutable(previous?.dart);
+  final buildDir = p.join(store.root, '$packageVersion-${started.millisecondsSinceEpoch}');
   final executable =
       p.join(buildDir, 'bundle', 'bin', '${p.basenameWithoutExtension(source)}${io.Platform.isWindows ? '.exe' : ''}');
   say('glint_network install: building $source to $buildDir (takes ~10-60s).');
   final stage = io.Directory.systemTemp.createTempSync('glint_network_build_');
+  var good = false;
   try {
-    final root = await _buildableRoot(source, stage.path, say, log);
-    await _runDart(['build', 'cli', '-t', p.join(root, 'bin', p.basename(source)), '-o', buildDir], root, say, log);
+    final root = await _buildableRoot(source, stage.path, dart, say, log);
+    await _runDart(
+        dart, ['build', 'cli', '-t', p.join(root, 'bin', p.basename(source)), '-o', buildDir], root, say, log);
+    if (!io.File(executable).existsSync()) throw StateError('the build left no executable at $executable');
+    await _checkStorage(executable);
+    good = true;
   } finally {
-    try {
-      stage.deleteSync(recursive: true);
-    } on io.FileSystemException catch (_) {}
+    for (final leftover in [stage, if (!good) io.Directory(buildDir)]) {
+      try {
+        leftover.deleteSync(recursive: true);
+      } on io.FileSystemException catch (_) {}
+    }
   }
-  if (!io.File(executable).existsSync()) throw StateError('the build left no executable at $executable');
-  await _checkStorage(executable);
-  return executable;
+  final package = p.dirname(p.dirname(source));
+  return (executable: executable, source: package, kind: _sourceKind(store.pubCache, package), at: started, dart: dart);
+}
+
+String _sourceKind(String pubCache, String package) {
+  if (p.isWithin(p.join(pubCache, 'hosted'), package)) return 'hosted';
+  return p.isWithin(p.join(pubCache, 'git'), package) ? 'git' : InstallState.pathKind;
 }
 
 /// Hidden command a fresh build runs to prove it starts and has SQLite.
@@ -113,16 +146,16 @@ Future<void> _checkStorage(String executable) async {
   if (code != 0) throw StateError('the built server cannot use SQLite (exit $code): ${await errors}');
 }
 
-/// The `dart` command beside the VM running us, else the one on PATH.
-String dartExecutable() {
-  if (isAotBuild) return 'dart';
+/// The `dart` command beside the VM running us; a native build uses the [recorded] one, else PATH.
+String dartExecutable([String? recorded]) {
+  if (isAotBuild) return recorded != null && io.File(recorded).existsSync() ? recorded : 'dart';
   final sibling = p.join(p.dirname(io.Platform.resolvedExecutable), io.Platform.isWindows ? 'dart.exe' : 'dart');
   return io.File(sibling).existsSync() ? sibling : 'dart';
 }
 
 /// Runs `dart` with its output on our stderr or in [log], killing it if it hangs.
-Future<void> _runDart(List<String> args, String dir, void Function(String) say, io.IOSink? log) async {
-  final process = await io.Process.start(dartExecutable(), args, workingDirectory: dir);
+Future<void> _runDart(String dart, List<String> args, String dir, void Function(String) say, io.IOSink? log) async {
+  final process = await io.Process.start(dart, args, workingDirectory: dir);
   void forward(List<int> bytes) => log == null ? io.stderr.add(bytes) : log.add(bytes);
   final drained = Future.wait([
     process.stdout.listen(forward).asFuture<void>(),
@@ -149,7 +182,8 @@ void _pointLaunchers(InstallStore store, String executable, String? before, {req
     }
     final next = '$target.new-${io.pid}';
     final shim = execShim(executable, launchedAs: target == legacy ? legacyName : null);
-    io.File(next).writeAsStringSync(shim.replaceFirst('\n', '\n# Package: $packageName\n'));
+    final header = io.Platform.isWindows ? 'rem Package: $packageName\r\n' : '# Package: $packageName\n';
+    io.File(next).writeAsStringSync(shim.replaceFirst('\n', '\n$header'));
     if (!io.Platform.isWindows) io.Process.runSync('chmod', ['0755', next]);
     io.File(next).renameSync(target);
   }
@@ -161,10 +195,18 @@ void _pointLaunchers(InstallStore store, String executable, String? before, {req
 /// we still want to re-compile from the same source location — derived
 /// via the pub-cache structure
 /// (`<pub_cache>/git/glint_network-*/bin/glint_network.dart`).
-String? _resolveSourcePath() {
+String? _resolveSourcePath(InstallState? previous) {
   final script = io.Platform.script.toFilePath();
   if (script.endsWith('.dart') && io.File(script).existsSync()) {
     return script;
+  }
+
+  final recorded = previous?.source;
+  if (isAotBuild && recorded != null) {
+    final entry = p.join(recorded, 'bin', 'glint_network.dart');
+    if (io.File(entry).existsSync()) return entry;
+    throw StateError('the ${previous!.kind} source this server was built from is gone ($recorded); run '
+        '`dart pub global activate $packageName`, or with `-s path <folder>` for a local copy, then `$packageName install`');
   }
 
   final installed = _installedPackageSource();
@@ -192,7 +234,8 @@ String? _installedPackageSource() {
 }
 
 /// A package root `dart build cli` can build [source] in: its own in a checkout, else a copy outside the pub cache, where pub refuses to work.
-Future<String> _buildableRoot(String source, String stageDir, void Function(String) say, io.IOSink? log) async {
+Future<String> _buildableRoot(
+    String source, String stageDir, String dart, void Function(String) say, io.IOSink? log) async {
   final root = p.dirname(p.dirname(source));
   final workspace = _workspaceAbove(root);
   final needsWorkspace = io.File(p.join(root, 'pubspec.yaml'))
@@ -212,7 +255,7 @@ Future<String> _buildableRoot(String source, String stageDir, void Function(Stri
     _copyTree(io.Directory(p.join(workspace, 'packages')), io.Directory(p.join(staged, 'packages')));
     io.File(p.join(workspace, 'pubspec.yaml')).copySync(p.join(staged, 'pubspec.yaml'));
   }
-  await _runDart(['pub', 'get'], packageDir, say, log);
+  await _runDart(dart, ['pub', 'get'], packageDir, say, log);
   return packageDir;
 }
 
@@ -270,9 +313,10 @@ String? newestPubCacheSource(io.Directory gitDir) {
   return newest?.path;
 }
 
-/// A shell script that runs the native binary; [launchedAs] tells the server which command started it.
-String execShim(String exePath, {String? launchedAs}) => '#!/bin/sh\n'
-    '${launchedAs == null ? '' : '$launchedAsEnv=$launchedAs '}exec "$exePath" "\$@"\n';
+/// The launcher script that runs the native binary; [launchedAs] tells the server which command started it.
+String execShim(String exePath, {String? launchedAs, bool? windows}) => windows ?? io.Platform.isWindows
+    ? '@echo off\r\n${launchedAs == null ? '' : 'set $launchedAsEnv=$launchedAs\r\n'}"$exePath" %*\r\n'
+    : '#!/bin/sh\n${launchedAs == null ? '' : '$launchedAsEnv=$launchedAs '}exec "$exePath" "\$@"\n';
 
 /// Writes `<data-dir>/.compiled` (one-line ISO timestamp). Used by the
 /// `update` subcommand to know the user prefers an AOT binary after the

@@ -54,7 +54,9 @@ Future<void> runUpdate(List<String> args) async {
       'glint_network update: re-compiling (you previously ran '
       '`glint_network install`) …',
     );
-    if (await _installActivated() != 0) {
+    final code = await _installActivated();
+    if (code != 0) {
+      io.exitCode = code;
       io.stderr.writeln(
         'glint_network update: re-compile failed. The JIT wrapper '
         'is in place from `pub global activate` — restart your MCP host '
