@@ -114,7 +114,7 @@ void main() {
       }
 
       final r = dao.evictOldestBodies(targetBytes: 100000, protectedSessionIds: {liveSid});
-      expect(r.dropped, 1); // only the old session's body
+      expect(r.dropped, 4);
       final live = CapturesDatabase.instance.raw
           .select('SELECT COUNT(*) AS n FROM http_bodies WHERE session_id=?', [liveSid]).first['n'];
       expect(live, 1); // live body retained

@@ -3,6 +3,7 @@ import 'dart:io' as io;
 
 import 'package:args/args.dart';
 import 'package:glint_core/glint_core.dart' show ProcessRegistry, watchParentDeath;
+import 'package:glint_network/src/storage/body_store.dart';
 import 'package:glint_network/src/auto_attach.dart';
 import 'package:glint_network/src/config/auto_attach_config.dart';
 import 'package:glint_network/src/config/capabilities.dart';
@@ -376,6 +377,7 @@ Future<void> _runMain(List<String> args) async {
   // first sweep + hourly, independent of attach.
   if (!noPersist) {
     AlertRetention().start();
+    BodyStore.instance.start();
   }
 }
 

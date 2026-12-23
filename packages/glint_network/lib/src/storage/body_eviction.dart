@@ -19,20 +19,23 @@ class BodyUnit {
   BodyRef get newest => refs.reduce((a, b) => a.startUs >= b.startUs ? a : b);
 }
 
-/// Requests per endpoint whose bodies the size cap never takes.
+/// Requests per endpoint whose bodies the size cap takes only when nothing else is left.
 const int keptPerEndpoint = 3;
 
-/// The bodies the cap may remove, grouped by the endpoint of their newest use, oldest first; [protectedSessionIds] and each endpoint's newest requests are left out.
-Map<String, List<BodyUnit>> evictableBodies(Iterable<BodyRef> refs, Set<int> protectedSessionIds) {
+/// The bodies the cap may remove, by the endpoint of their newest use, oldest first, without [protectedSessionIds] and the newest [keep] other requests per endpoint.
+Map<String, List<BodyUnit>> evictableBodies(Iterable<BodyRef> refs, Set<int> protectedSessionIds,
+    {int keep = keptPerEndpoint}) {
   final units = <Object, BodyUnit>{};
   final requests = <String, Map<(int, String), int>>{};
   for (final ref in refs) {
     units.putIfAbsent(ref.blobId ?? (ref.rowid,), () => BodyUnit(ref.size)).refs.add(ref);
-    requests.putIfAbsent(ref.endpoint, () => {})[(ref.sessionId, ref.vmId)] = ref.startUs;
+    if (!protectedSessionIds.contains(ref.sessionId)) {
+      requests.putIfAbsent(ref.endpoint, () => {})[(ref.sessionId, ref.vmId)] = ref.startUs;
+    }
   }
   final kept = <(int, String)>{
     for (final times in requests.values)
-      ...(times.entries.toList()..sort((a, b) => b.value.compareTo(a.value))).take(keptPerEndpoint).map((e) => e.key),
+      ...(times.entries.toList()..sort((a, b) => b.value.compareTo(a.value))).take(keep).map((e) => e.key),
   };
   final byEndpoint = <String, List<BodyUnit>>{};
   for (final unit in units.values) {

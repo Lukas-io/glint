@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io' as io;
 
 import '../state/session.dart';
-import '../storage/body_store.dart';
 import '../storage/captures_db.dart';
 import '../storage/database.dart';
 import 'alert_rules.dart';
@@ -40,11 +39,9 @@ class AlertRetention {
     // MCP-host JSON-RPC handshake path.
     Timer(const Duration(seconds: 8), sweep);
     _timer = Timer.periodic(interval, (_) => sweep());
-    BodyStore.instance.start();
   }
 
   void stop() {
-    BodyStore.instance.stop();
     _timer?.cancel();
     _timer = null;
   }

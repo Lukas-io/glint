@@ -100,6 +100,7 @@ FutureOr<CallToolResult> networkSearch(CallToolRequest request) async {
         if (r['status_code'] != null) 'statusCode': r['status_code'],
         if (r['snippet'] != null) 'snippet': r['snippet'],
         if (r['rank'] != null) 'rank': r['rank'],
+        if (((r['copies'] as int?) ?? 1) > 1) 'requestsWithSameBody': r['copies'],
       });
     }
 

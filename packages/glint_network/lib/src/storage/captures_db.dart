@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io' as io;
+import 'dart:math' as math;
 // ignore: unused_import — Uint8List used in BLOB type check below.
 import 'dart:typed_data';
 
@@ -434,6 +435,24 @@ class CapturesDao {
         for (final r in _db.select('SELECT pid, started_at FROM server_processes'))
           r['pid'] as int: r['started_at'] as int,
       });
+
+  /// Merges both search indexes, which is what takes deleted words out of their pages.
+  void scrubSearchIndexes() {
+    _db.execute("INSERT INTO http_search(http_search) VALUES ('optimize')");
+    _db.execute("INSERT INTO body_search(body_search) VALUES ('optimize')");
+  }
+
+  /// True once the older rows have been moved to `body_blobs`, after which no backup or VACUUM runs for stragglers.
+  bool get bodiesConverted => _meta('bodies_converted') != null;
+
+  void markBodiesConverted() =>
+      _db.execute("INSERT OR REPLACE INTO _meta(key, value) VALUES ('bodies_converted', '1')");
+
+  /// True once the space the conversion freed has been given back, so a start after an interrupted one tries again.
+  bool get bodiesCompacted => _meta('bodies_compacted') != null;
+
+  void markBodiesCompacted() =>
+      _db.execute("INSERT OR REPLACE INTO _meta(key, value) VALUES ('bodies_compacted', '1')");
 
   /// Counts purges, so a backup copied across one is thrown away.
   String? purgeEpoch() => _meta('purge_epoch');
@@ -1673,8 +1692,9 @@ class CapturesDao {
       columns: 'r.method AS method, r.url AS url, r.status_code AS status_code',
       sessionId: sessionId,
       isolateId: isolateId,
-      orderBy: 'rank',
+      orderBy: 'hits.rank',
       limit: limit,
+      onePerBody: true,
     );
     return _mergeHits(rows, shared, (a, b) => (a['rank'] as num).compareTo(b['rank'] as num), limit);
   }
@@ -1688,26 +1708,32 @@ class CapturesDao {
     String? isolateId,
     required String orderBy,
     required int limit,
+    bool onePerBody = false,
   }) {
     if (which == 'url') return const [];
     final side = which == 'request' || which == 'response';
     final phrase = matchExpr.substring(matchExpr.indexOf('"'));
+    final copies =
+        onePerBody ? ", MAX(r.start_us) AS newest_us, COUNT(DISTINCT h.session_id || ':' || h.vm_id) AS copies" : '';
     return _db.select(
-      'SELECT h.session_id AS session_id, h.vm_id AS vm_id, $columns, '
+      'WITH hits AS MATERIALIZED (SELECT rowid AS blob, '
       "snippet(body_search, 0, '«', '»', '…', 12) AS snippet, bm25(body_search) AS rank "
-      'FROM body_search JOIN http_bodies h ON h.blob_id = body_search.rowid '
+      'FROM body_search WHERE body_search MATCH ?) '
+      'SELECT h.session_id AS session_id, h.vm_id AS vm_id, $columns, hits.snippet AS snippet, hits.rank AS rank$copies '
+      'FROM hits JOIN http_bodies h ON h.blob_id = hits.blob '
       'JOIN http_requests r ON r.session_id = h.session_id AND r.vm_id = h.vm_id '
-      'WHERE body_search MATCH ?'
+      'WHERE 1'
       '${sessionId != null ? ' AND h.session_id = ?' : ''}'
       '${isolateId != null && isolateId.isNotEmpty ? ' AND r.isolate_id = ?' : ''}'
       '${side ? ' AND h.which = ?' : ''}'
+      '${onePerBody ? ' GROUP BY hits.blob' : ''}'
       ' ORDER BY $orderBy LIMIT ?',
       [
         phrase,
         if (sessionId != null) sessionId,
         if (isolateId != null && isolateId.isNotEmpty) isolateId,
         if (side) which,
-        limit * 2,
+        limit,
       ],
     ).toList();
   }
@@ -1920,13 +1946,30 @@ class CapturesDao {
     final (where, params, _) = _bodyPurgeWhere(sessionId, olderThanMs);
     final row = _db
         .select(
-          'SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM http_bodies$where',
+          'SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN blob_id IS NULL THEN size END), 0) AS bytes '
+          'FROM http_bodies$where',
           params,
         )
         .first;
+    final matching = where.isEmpty ? '1' : where.substring(' WHERE '.length);
+    final shared = _db.select(
+      'SELECT COALESCE(SUM(size), 0) AS bytes FROM body_blobs '
+      'WHERE id IN (SELECT blob_id FROM http_bodies$where) '
+      'AND id NOT IN (SELECT blob_id FROM http_bodies WHERE blob_id IS NOT NULL AND NOT ($matching))',
+      [...params, ...params],
+    ).first;
     return {
-      'rowCount': (row['n'] as int?) ?? 0,
-      'totalBytes': (row['bytes'] as int?) ?? 0,
+      'rowCount': row['n'] as int,
+      'totalBytes': (row['bytes'] as int) + (shared['bytes'] as int),
+    };
+  }
+
+  /// Sessions a purge with these filters would take bodies or indexed text from.
+  Set<int> purgeTargetSessions({int? sessionId, int? olderThanMs}) {
+    final (where, params, _) = _bodyPurgeWhere(sessionId, olderThanMs);
+    return {
+      for (final r in _db.select('SELECT DISTINCT session_id FROM http_bodies$where', params)) r['session_id'] as int,
+      for (final r in _indexedTextWithoutBody(sessionId, olderThanMs)) r['session_id'] as int,
     };
   }
 
@@ -2053,10 +2096,39 @@ class CapturesDao {
 
   int _pragmaInt(String name) => _db.select('PRAGMA $name').first[name] as int;
 
-  /// Bytes of bodies the size cap may remove.
-  int evictableBodyBytes({Set<int> protectedSessionIds = const {}}) => evictableBodies(_bodyRefs(), protectedSessionIds)
-      .values
-      .fold(0, (sum, units) => units.fold(sum, (total, unit) => total + unit.size));
+  /// Stored bytes of all bodies and of the ones no protected session uses.
+  ({int all, int history}) storedBodyBytes(Set<int> protectedSessionIds) {
+    final units = <Object, (int, bool)>{};
+    for (final ref in _bodyRefs()) {
+      final key = ref.blobId ?? (ref.rowid,);
+      final pinned = (units[key]?.$2 ?? false) || protectedSessionIds.contains(ref.sessionId);
+      units[key] = (ref.size, pinned);
+    }
+    return (
+      all: units.values.fold(0, (sum, unit) => sum + unit.$1),
+      history: units.values.fold(0, (sum, unit) => sum + (unit.$2 ? 0 : unit.$1)),
+    );
+  }
+
+  /// Estimated bytes of request, socket and session rows, per session.
+  Map<int, int> metadataBytesBySession() => {
+        for (final r in _db.select(
+          'SELECT sid, SUM(n) AS n FROM ('
+          'SELECT session_id AS sid, 300 + COALESCE(LENGTH(url), 0) + COALESCE(LENGTH(request_headers_json), 0) '
+          '+ COALESCE(LENGTH(response_headers_json), 0) AS n FROM http_requests '
+          'UNION ALL SELECT session_id, 150 FROM socket_events '
+          'UNION ALL SELECT session_id, 100 FROM websocket_messages '
+          'UNION ALL SELECT id, 200 FROM sessions) GROUP BY sid',
+        ))
+          r['sid'] as int: r['n'] as int,
+      };
+
+  /// Bytes in use per kind; bodies are what is left after logs and metadata, so their search indexes count as bodies.
+  ({int bodies, int logs, int metadata}) usedByKind() {
+    final logs = evictableLogSize().bytes;
+    final metadata = metadataBytesBySession().values.fold(0, (sum, n) => sum + n);
+    return (bodies: math.max(0, dbUsedBytes() - logs - metadata), logs: logs, metadata: metadata);
+  }
 
   /// Bytes of log text outside [protectedSessionIds] and the rows holding it.
   ({int bytes, int rows}) evictableLogSize({Set<int> protectedSessionIds = const {}}) {
@@ -2069,14 +2141,16 @@ class CapturesDao {
   }
 
   static const String _logRowBytes =
-      '100 + COALESCE(LENGTH(CAST(message AS BLOB)), 0) + COALESCE(LENGTH(CAST(error AS BLOB)), 0)';
+      '150 + COALESCE(LENGTH(CAST(message AS BLOB)), 0) + COALESCE(LENGTH(CAST(error AS BLOB)), 0) '
+      '+ COALESCE(LENGTH(CAST(stack_trace AS BLOB)), 0) + 2 * COALESCE(LENGTH(dedup_key), 0)';
 
   List<BodyRef> _bodyRefs() => [
         for (final r in _db.select(
           'SELECT h.rowid AS rid, h.session_id AS sid, h.vm_id AS vid, h.which AS which, h.blob_id AS blob, '
           'COALESCE(b.size, h.size, 0) AS size, COALESCE(q.start_us, 0) AS start_us, q.method, q.host, q.path '
           'FROM http_bodies h JOIN http_requests q ON q.session_id=h.session_id AND q.vm_id=h.vm_id '
-          'LEFT JOIN body_blobs b ON b.id=h.blob_id',
+          'LEFT JOIN body_blobs b ON b.id=h.blob_id '
+          'UNION ALL ${_indexOnlySql('request', 1)} UNION ALL ${_indexOnlySql('response', 2)}',
         ))
           (
             rowid: r['rid'] as int,
@@ -2090,6 +2164,15 @@ class CapturesDao {
           ),
       ];
 
+  /// Indexed text of one side that no body row holds, shaped like a body ref with a negative rowid.
+  static String _indexOnlySql(String which, int side) =>
+      "SELECT -(m.rowid * 4 + $side), m.session_id, m.vm_id, '$which', NULL, "
+      'LENGTH(CAST(s.content_$which AS BLOB)), COALESCE(q.start_us, 0), q.method, q.host, q.path '
+      'FROM http_search_map m CROSS JOIN http_search s ON s.rowid=m.rowid '
+      'JOIN http_requests q ON q.session_id=m.session_id AND q.vm_id=m.vm_id '
+      "WHERE s.content_$which <> '' AND NOT EXISTS (SELECT 1 FROM http_bodies h "
+      "WHERE h.session_id=m.session_id AND h.vm_id=m.vm_id AND h.which='$which')";
+
   /// Removes at least [targetBytes] of bodies as [pickEvictions] chooses them, keeping the request rows.
   ({int dropped, int bytesFreed, Set<int> sessions}) evictOldestBodies({
     required int targetBytes,
@@ -2097,7 +2180,11 @@ class CapturesDao {
   }) {
     if (targetBytes <= 0) return (dropped: 0, bytesFreed: 0, sessions: const <int>{});
     return transaction(() {
-      final units = pickEvictions(evictableBodies(_bodyRefs(), protectedSessionIds), targetBytes);
+      final refs = _bodyRefs();
+      var units = pickEvictions(evictableBodies(refs, protectedSessionIds), targetBytes);
+      if (units.fold(0, (sum, unit) => sum + unit.size) < targetBytes) {
+        units = pickEvictions(evictableBodies(refs, protectedSessionIds, keep: 0), targetBytes);
+      }
       final lost = <(int, String), Set<String>>{};
       var dropped = 0;
       final delete = _db.prepare('DELETE FROM http_bodies WHERE rowid=?');

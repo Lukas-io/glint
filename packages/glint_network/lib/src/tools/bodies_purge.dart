@@ -55,19 +55,23 @@ FutureOr<CallToolResult> bodiesPurge(CallToolRequest request) async {
     final totalMb = (totalBytes / (1024 * 1024)).toStringAsFixed(2);
     final textOnly = dao.countPurgeableText(sessionId: sessionId, olderThanMs: olderThanMs);
     final nothing = rowCount == 0 && textOnly == 0;
+    final targets = dao.purgeTargetSessions(sessionId: sessionId, olderThanMs: olderThanMs);
+    final backups = CapturesDatabase.instance.backupsHolding(targets);
 
     if (!confirm) {
       return jsonResult({
         'summary': nothing
             ? 'DRY-RUN — nothing to purge matching filters.'
             : 'DRY-RUN — would purge $rowCount body BLOB(s) totaling $totalMb MB. Cannot be undone.'
-                '${textOnly > 0 ? ' Also removes indexed text left for $textOnly request(s) with no stored body.' : ''}',
+                '${textOnly > 0 ? ' Also removes indexed text left for $textOnly request(s) with no stored body.' : ''}'
+                '${backups.isNotEmpty ? ' Also deletes the backup(s) holding these sessions: ${backups.join(', ')}.' : ''}',
         'dryRun': true,
         'sessionId': sessionId,
         'olderThanMs': olderThanMs,
         'wouldPurgeRows': rowCount,
         'wouldPurgeBytes': totalBytes,
         'wouldPurgeTextOnly': textOnly,
+        'backupsToDelete': backups,
         'nextSteps': [
           if (nothing)
             'Widen the filter — increase olderThanMs or drop sessionId'
@@ -79,7 +83,10 @@ FutureOr<CallToolResult> bodiesPurge(CallToolRequest request) async {
 
     final (:purged, :textPurged, :sessions) = dao.purgeBodies(sessionId: sessionId, olderThanMs: olderThanMs);
     sessions.forEach(PlaintextIndex.instance.forget);
-    final deletedBackups = CapturesDatabase.instance.deleteBackups();
+    if (!nothing) {
+      dao.scrubSearchIndexes();
+      CapturesDatabase.instance.deleteBackups(backups);
+    }
     final elsewhere = sessions.isEmpty ? const <int>{} : dao.sessionsCapturedElsewhere();
     final capturing = [
       for (final sid in sessions)
@@ -93,7 +100,7 @@ FutureOr<CallToolResult> bodiesPurge(CallToolRequest request) async {
       'purgedBodies': purged,
       'purgedBytes': totalBytes,
       'purgedTextOnly': textPurged,
-      'deletedBackups': deletedBackups,
+      'deletedBackups': backups,
       'sessionId': sessionId,
       'olderThanMs': olderThanMs,
       if (sessions.isNotEmpty) 'purgedSessions': sessions.toList()..sort(),

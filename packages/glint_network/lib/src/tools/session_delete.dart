@@ -88,11 +88,15 @@ FutureOr<CallToolResult> sessionDelete(CallToolRequest request) async {
   final wsCount = row['websocket_count'] as int? ?? 0;
   final note = row['note'] as String?;
 
+  final backups = CapturesDatabase.instance.backupsHolding({id});
+
   if (!confirm) {
     return jsonResult({
       'summary': 'DRY-RUN — would delete session $id (${appName ?? "unnamed"}) and '
-          '$httpCount http, $logCount log(s), $socketCount socket(s)${wsCount > 0 ? ", $wsCount WebSocket(s)" : ""}. Cannot be undone.',
+          '$httpCount http, $logCount log(s), $socketCount socket(s)${wsCount > 0 ? ", $wsCount WebSocket(s)" : ""}. Cannot be undone.'
+          '${backups.isNotEmpty ? ' Also deletes the backup(s) holding it: ${backups.join(', ')}.' : ''}',
       'dryRun': true,
+      'backupsToDelete': backups,
       'sessionId': id,
       if (appName != null) 'appName': appName,
       'startedMs': row['started_at'],
@@ -117,12 +121,16 @@ FutureOr<CallToolResult> sessionDelete(CallToolRequest request) async {
   }
   final deleted = dao.deleteSession(id);
   PlaintextIndex.instance.forget(id);
-  CapturesDatabase.instance.deleteBackups();
+  if (deleted) {
+    dao.scrubSearchIndexes();
+    CapturesDatabase.instance.deleteBackups(backups);
+  }
 
   return jsonResult({
     'summary': 'Deleted session $id (${appName ?? "unnamed"}) — '
         '$httpCount http, $logCount log(s), $socketCount socket(s) removed.',
     'deleted': deleted,
+    'deletedBackups': backups,
     'sessionId': id,
     if (appName != null) 'appName': appName,
     'counts': {'http': httpCount, 'sockets': socketCount, 'logs': logCount},

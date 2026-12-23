@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart' as sql;
 
+import 'captures_db.dart' show livePids;
 import 'schema.dart';
 import '../util/data_dir.dart';
 import '../util/network_env.dart';
@@ -99,19 +100,50 @@ class CapturesDatabase {
   /// Upgrades from this version only add objects; the body conversion takes its own backup later, off the startup path.
   static const _additiveOnlyFrom = 14;
 
-  /// Deletes every captured-body backup so purged text does not survive in one, and tells a backup in progress to discard itself.
-  int deleteBackups() {
-    if (isEphemeral) return 0;
+  /// Names of the backups that hold rows of any of [sessions]; one that cannot be read counts as holding them.
+  List<String> backupsHolding(Set<int> sessions) {
+    if (isEphemeral || sessions.isEmpty) return const [];
+    return [
+      for (final f in File(path).parent.listSync())
+        if (f is File && _backupName.hasMatch(p.basename(f.path)) && _holds(f.path, sessions)) p.basename(f.path),
+    ];
+  }
+
+  static bool _holds(String backup, Set<int> sessions) {
+    try {
+      final db = sql.sqlite3.open(backup, mode: sql.OpenMode.readOnly);
+      try {
+        return db.select('SELECT 1 FROM sessions WHERE id IN (${sessions.join(',')}) LIMIT 1').isNotEmpty;
+      } finally {
+        db.close();
+      }
+    } on sql.SqliteException {
+      return true;
+    }
+  }
+
+  /// Deletes [backups] and unfinished copies so removed data does not survive in them, and tells a copy in progress to discard itself.
+  void deleteBackups(List<String> backups) {
+    if (isEphemeral) return;
     _db.execute("INSERT INTO _meta(key, value) VALUES ('purge_epoch', '1') "
         'ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1');
-    var deleted = 0;
-    for (final f in File(path).parent.listSync()) {
-      if (f is File && p.basename(f.path).startsWith(RegExp(r'captures\.db\.pre-v\d+\.bak'))) {
-        f.deleteSync();
-        deleted++;
-      }
+    final dir = File(path).parent;
+    for (final f in dir.listSync()) {
+      final name = p.basename(f.path);
+      if (f is File && (backups.contains(name) || _partialName.hasMatch(name))) f.deleteSync();
     }
-    return deleted;
+  }
+
+  static final RegExp _partialName = RegExp(r'^captures\.db\.pre-v\d+\.bak\.partial-(\d+)');
+
+  /// Removes copies a killed process left unfinished.
+  static void removeDeadPartials(String dir) {
+    for (final f in Directory(dir).listSync()) {
+      final writer = int.tryParse(_partialName.firstMatch(p.basename(f.path))?.group(1) ?? '');
+      if (f is! File || writer == null) continue;
+      final since = f.statSync().modified.millisecondsSinceEpoch;
+      if (writer == pid || !livePids({writer: since}).contains(writer)) f.deleteSync();
+    }
   }
 
   static int _storedVersion(sql.Database db) {
@@ -170,6 +202,7 @@ class CapturesDatabase {
   /// Deletes automatic pre-migration backups older than [backupRetention].
   static void _pruneStaleBackups(String dir) {
     try {
+      removeDeadPartials(dir);
       final cutoff = DateTime.now().subtract(backupRetention);
       for (final f in Directory(dir).listSync()) {
         if (f is File && _backupName.hasMatch(p.basename(f.path)) && f.statSync().modified.isBefore(cutoff)) {

@@ -83,15 +83,14 @@ class DbCapManager {
       ...protectedSessionIds,
       ..._dao.sessionsCapturedElsewhere(),
     };
-    final target = (cap * 0.9).floor();
 
-    final evicted = _dao.transaction(() => _evictRows(cap, target, protected));
+    final evicted = _dao.transaction(() => _evictRows(cap, protected));
     evicted.sessions.forEach(PlaintextIndex.instance.forget);
 
     var vacuumError = _tryVacuum();
     var sessionsDropped = 0;
     if (vacuumError == null && _dao.dbUsedBytes() > cap) {
-      final dropped = _dao.transaction(() => _dropSessions(cap, target, protected));
+      final dropped = _dao.transaction(() => _dropSessions(cap, protected));
       dropped.forEach(PlaintextIndex.instance.forget);
       sessionsDropped = dropped.length;
       if (sessionsDropped > 0) vacuumError = _tryVacuum();
@@ -136,8 +135,8 @@ class DbCapManager {
         _warnedNothingEvictable = true;
         io.stderr.writeln(
           'glint_network: DB is ${_mb(size)}MB (> ${_mb(cap)}MB cap) but '
-          'all remaining data belongs to live session(s); cannot evict '
-          'live data. Detach to let it be reclaimed, or raise the cap.',
+          'nothing more can be evicted without taking live data or the history '
+          'each kind keeps. Detach to let it be reclaimed, or raise the cap.',
         );
       }
       return result;
@@ -153,51 +152,62 @@ class DbCapManager {
     return result;
   }
 
-  /// Trims whichever of bodies and logs is larger until enough is freed; sized from the pages in use so free pages are not evicted for twice.
-  ({int bodies, int logs, Set<int> sessions}) _evictRows(int cap, int target, Set<int> protected) {
-    _dao.collectOrphanBlobs();
-    var bodies = 0;
-    var logs = 0;
-    final sessions = <int>{};
-    final used = _dao.dbUsedBytes();
-    if (used <= cap) return (bodies: bodies, logs: logs, sessions: sessions);
-    var need = used - target;
-    var bodyBytes = _dao.evictableBodyBytes(protectedSessionIds: protected);
-    var (bytes: logBytes, rows: logRows) = _dao.evictableLogSize(protectedSessionIds: protected);
-    while (need > 0 && (bodyBytes > 0 || logBytes > 0)) {
-      final share = math.min(need, math.max((bodyBytes - logBytes).abs(), (need + 1) ~/ 2));
-      var freed = 0;
-      if (bodyBytes >= logBytes) {
-        final evicted = _dao.evictOldestBodies(targetBytes: share, protectedSessionIds: protected);
-        freed = evicted.bytesFreed;
-        bodies += evicted.dropped;
-        sessions.addAll(evicted.sessions);
-        bodyBytes = freed == 0 ? 0 : math.max(0, bodyBytes - freed);
-      } else {
-        final average = math.max(1, logBytes ~/ math.max(1, logRows));
-        final dropped = _dao.evictOldestLogs(maxRows: (share / average).ceil(), protectedSessionIds: protected);
-        freed = math.min(logBytes, dropped * average);
-        logs += dropped;
-        logRows -= dropped;
-        logBytes = dropped == 0 || logRows <= 0 ? 0 : math.max(1, logBytes - freed);
-      }
-      need -= freed;
-    }
-    return (bodies: bodies, logs: logs, sessions: sessions);
+  /// How the one cap is split, in percent, so no kind of data can push another out.
+  static const bodiesShare = 60, logsShare = 25, metadataShare = 15;
+
+  /// Usage and limit of each kind, for `db_stats`.
+  Map<String, Object?> usage(int cap) {
+    final used = _dao.usedByKind();
+    return {
+      'bodies': {'usedBytes': used.bodies, 'limitBytes': cap * bodiesShare ~/ 100},
+      'logs': {'usedBytes': used.logs, 'limitBytes': cap * logsShare ~/ 100},
+      'metadata': {'usedBytes': used.metadata, 'limitBytes': cap * metadataShare ~/ 100},
+    };
   }
 
-  /// Drops whole oldest sessions, estimated from the average size so one VACUUM covers them all.
-  List<int> _dropSessions(int cap, int target, Set<int> protected) {
-    final used = _dao.dbUsedBytes();
-    if (used <= cap) return const [];
+  /// Bytes a kind over its [limit] should lose; unattached history always keeps a quarter of the limit, however much attached sessions hold.
+  static int _excess(int total, int history, int limit) =>
+      total <= limit ? 0 : math.max(0, math.min(total - limit * 9 ~/ 10, history - limit ~/ 4));
+
+  /// Trims bodies and logs, each only when over its own share; sized from the pages in use so free pages are not evicted for twice.
+  ({int bodies, int logs, Set<int> sessions}) _evictRows(int cap, Set<int> protected) {
+    _dao.collectOrphanBlobs();
+    const none = (bodies: 0, logs: 0, sessions: <int>{});
+    if (_dao.dbUsedBytes() <= cap) return none;
+    final used = _dao.usedByKind();
+
+    final stored = _dao.storedBodyBytes(protected);
+    final overhead = (used.bodies / math.max(1, stored.all)).clamp(1.0, 3.0);
+    final bodiesNeed = _excess(used.bodies, (stored.history * overhead).round(), cap * bodiesShare ~/ 100);
+    final bodies = _dao.evictOldestBodies(targetBytes: (bodiesNeed / overhead).ceil(), protectedSessionIds: protected);
+
+    final history = _dao.evictableLogSize(protectedSessionIds: protected);
+    final logsNeed = _excess(used.logs, history.bytes, cap * logsShare ~/ 100);
+    final logs = logsNeed == 0
+        ? 0
+        : _dao.evictOldestLogs(
+            maxRows: (logsNeed * history.rows / math.max(1, history.bytes)).ceil(),
+            protectedSessionIds: protected,
+          );
+    return (bodies: bodies.dropped, logs: logs, sessions: bodies.sessions);
+  }
+
+  /// Drops whole oldest sessions only while request metadata is over its share.
+  List<int> _dropSessions(int cap, Set<int> protected) {
+    final bySession = _dao.metadataBytesBySession();
     final evictable = _dao.sessionIdsOldestFirst(protectedSessionIds: protected);
-    if (evictable.isEmpty) return const [];
-    final average = (used / evictable.length).ceil();
-    final toDrop = ((used - target) / average).ceil().clamp(1, evictable.length);
-    return [
-      for (final id in evictable.take(toDrop))
-        if (_dao.deleteSession(id)) id,
-    ];
+    var need = _excess(
+      bySession.values.fold(0, (sum, n) => sum + n),
+      evictable.fold(0, (sum, id) => sum + (bySession[id] ?? 0)),
+      cap * metadataShare ~/ 100,
+    );
+    final dropped = <int>[];
+    for (final id in evictable) {
+      if (need <= 0) break;
+      if (_dao.deleteSession(id)) dropped.add(id);
+      need -= bySession[id] ?? 0;
+    }
+    return dropped;
   }
 
   void _record(Map<String, Object?> eviction) {

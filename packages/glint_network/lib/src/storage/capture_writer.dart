@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io' as io;
 
+import 'package:sqlite3/sqlite3.dart' as sql;
 import 'package:vm_service/vm_service.dart';
 
 import '../alerts/alert_detector.dart';
@@ -407,18 +408,33 @@ class CaptureWriter {
       final detail = await (timeout == null ? fetch : fetch.timeout(timeout));
       final hasBody = (detail.requestBody?.isNotEmpty ?? false) || (detail.responseBody?.isNotEmpty ?? false);
       if (hasBody) {
-        _dao.transaction(() {
-          final shared = _dao.storeBodies(sid, detail, searchable: searchOn);
-          if (searchOn) _indexForSearch(sid, detail, isolateId: isolateId, skip: shared);
-        });
+        try {
+          _dao.transaction(() {
+            final shared = _dao.storeBodies(sid, detail, searchable: searchOn);
+            if (searchOn) _indexForSearch(sid, detail, isolateId: isolateId, skip: shared);
+          });
+        } catch (e) {
+          _reportStoreFailure(entry.vmId, e);
+          _dao.storeBodies(sid, detail, searchable: false);
+        }
       } else if (entry.isComplete) {
         _dao.markBodiesFetched(sid, entry.vmId);
       } else {
         _dao.bumpBodyFetchAttempt(sid, entry.vmId);
       }
+    } on sql.SqliteException catch (e) {
+      _reportStoreFailure(entry.vmId, e);
     } catch (_) {
       if (!entry.isComplete) _dao.bumpBodyFetchAttempt(sid, entry.vmId);
     }
+  }
+
+  final Set<String> _storeFailures = {};
+
+  void _reportStoreFailure(String vmId, Object error) {
+    if (!_storeFailures.add(vmId)) return;
+    final reason = error is sql.SqliteException ? error.message : error.runtimeType;
+    io.stderr.writeln('glint_network: could not store or index the body of $vmId: $reason');
   }
 
   /// On the first tick and every [_rescanEveryNTicks] ticks thereafter,

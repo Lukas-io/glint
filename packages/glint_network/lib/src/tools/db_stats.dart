@@ -86,6 +86,7 @@ FutureOr<CallToolResult> dbStats(CallToolRequest request) async {
         if (capBytes != null) 'maxBytes': capBytes,
         if (capBytes != null) 'maxMb': (capBytes / (1024 * 1024)).toStringAsFixed(0),
         'env': 'GLINT_NETWORK_MAX_DB_BYTES (0/off disables)',
+        if (capBytes != null) 'byKind': DbCapManager.instance.usage(capBytes),
       },
       'alertRetention': {
         'days': AlertRules.instance.alertRetentionDays,
