@@ -4,6 +4,8 @@ Versions follow semver; before 1.0 a minor bump may break things.
 
 ## [Unreleased]
 
+- **Breaking:** Retires `flutter_network_mcp`; use `glint_network` and `GLINT_NETWORK_*`.
+
 ## [0.13.3] - 2026-11-08
 
 - Shortens the changelog to one row per change.
