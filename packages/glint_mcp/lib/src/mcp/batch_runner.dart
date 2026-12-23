@@ -414,13 +414,16 @@ String shortSummary(String s) {
 
 /// The most informative argument for a step's one-line label.
 String stepTarget(String tool, Map<String, Object?> a) {
-  for (final k in const [
-    'glintId', 'focus', 'targetGlintId', 'targetTextContent', //
-    'text', 'fromGlintId', 'direction', 'button', 'key',
-  ]) {
+  final keys = tool == 'type'
+      ? const ['glintId', 'focus', 'text']
+      : const [
+          'glintId', 'focus', 'targetGlintId', 'targetTextContent', //
+          'text', 'fromGlintId', 'direction', 'button', 'key',
+        ];
+  for (final k in keys) {
     final v = a[k];
     if (v != null) {
-      if (tool == 'type' && k == 'text' && v is String) return 'text=<${v.length} chars>';
+      if (tool == 'type' && k == 'text') return v is String ? 'text=<${v.length} chars>' : '';
       return '$k=${v is String && v.length > 30 ? '${v.substring(0, 29)}…' : v}';
     }
   }

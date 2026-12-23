@@ -20,19 +20,20 @@ class SimctlRecording implements ScreenRecording {
   final DateTime startedAt;
   final String _label;
 
-  /// Runs simctl as a child and sends it SIGINT when this wrapper is signalled or its stdin closes, so a killed glint still leaves a playable file.
+  /// Runs simctl in its own process group, so only this wrapper stops it: one SIGINT when the wrapper is signalled or its stdin closes.
   static const _wrapper = r'''
 my $child = fork() // die "fork: $!";
-if (!$child) { $SIG{INT} = 'DEFAULT'; open(STDIN, '<', '/dev/null'); exec @ARGV; die "exec: $!" }
-$SIG{INT} = $SIG{TERM} = $SIG{HUP} = sub { kill 'INT', $child };
+if (!$child) { setpgrp(0, 0); $SIG{INT} = 'DEFAULT'; open(STDIN, '<', '/dev/null'); exec @ARGV; die "exec: $!" }
+my $asked;
+my $stop = sub { kill 'INT', $child unless $asked++ };
+$SIG{INT} = $SIG{TERM} = $SIG{HUP} = $stop;
 my $watch = '';
 vec($watch, 0, 1) = 1;
 while (waitpid($child, 1) == 0) {
   my $ready = $watch;
   next unless select($ready, undef, undef, 0.05) > 0 && !sysread(STDIN, my $buffer, 64);
-  kill 'INT', $child;
-  waitpid($child, 0);
-  last;
+  $stop->();
+  $watch = '';
 }
 exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
 ''';
@@ -76,7 +77,7 @@ exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
     try {
       t0 = await started.future.timeout(startTimeout);
     } on TimeoutException {
-      await killProcessTree(proc);
+      unawaited(killProcessTree(proc));
       throw BackendToolError(
         backend: 'ios-sim($udid)',
         command: 'simctl io recordVideo',
@@ -95,9 +96,14 @@ exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
   Future<String> stop() async {
     _process.kill(ProcessSignal.sigint);
     try {
-      await _process.exitCode.timeout(const Duration(seconds: 10));
+      await _process.exitCode.timeout(const Duration(seconds: 30));
     } on TimeoutException {
-      await killProcessTree(_process);
+      throw BackendToolError(
+        backend: _label,
+        command: 'simctl io recordVideo (stop)',
+        exitCode: -1,
+        stderr: 'the recorder is still writing $path after 30 s; it is left to finish',
+      );
     }
     final video = File(path);
     if (!video.existsSync() || video.lengthSync() == 0) {

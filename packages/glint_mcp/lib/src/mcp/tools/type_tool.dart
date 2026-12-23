@@ -360,7 +360,7 @@ class TypeTool extends GlintTool {
       return StructuredResponse.error(
         summary: 'typing failed $where',
         errorKind: GlintErrorKind.backendToolError,
-        detail: '$e',
+        detail: withoutTyped('$e', text),
       );
     }
   }
