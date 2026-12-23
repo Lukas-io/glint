@@ -5,10 +5,14 @@ import 'package:glint_core/glint_core.dart';
 import 'package:vm_service/vm_service.dart' show DartIOExtension, EventStreams;
 
 import '../state/session.dart';
+import '../util/mocked.dart';
 
 /// What adding a rule did and what it could not cover.
 class MockAdded {
-  MockAdded(this.rule, this.state, {required this.inFlight});
+  MockAdded(this.rule, this.state, {required this.inFlight, required this.replaced});
+
+  /// Ids of this process's earlier rules on the same method and endpoint.
+  final List<String> replaced;
 
   final Map<String, Object?> rule;
   final WarpState state;
@@ -29,8 +33,7 @@ class _SessionMocks {
   StreamSubscription<Object?>? events;
   StreamSubscription<Object?>? isolates;
   Future<void> queue = Future.value();
-  int ticks = 0;
-  int blockedSeen = 0;
+  final Map<String, int> seen = {};
   DateTime? reinstalledAt;
 
   /// Runs [body] after every earlier one, so a renewal never races an add or a remove.
@@ -47,7 +50,6 @@ class MockEngine {
   static final MockEngine instance = MockEngine._();
 
   static const _renewEvery = Duration(seconds: 3);
-  static const _adoptEveryNTicks = 5;
 
   /// Tells this process's rules apart from another glint_network's.
   final String owner = Random.secure().nextInt(1 << 30).toRadixString(36);
@@ -92,15 +94,22 @@ class MockEngine {
         state = await client.add(rule);
       } catch (_) {
         if (mocks.mine.isEmpty) {
-          unawaited(client.remove(owner: owner).then((_) {}, onError: (_) {}));
+          unawaited(client.remove(owner: owner, by: owner).then((_) {}, onError: (_) {}));
         }
         rethrow;
       }
       final inFlight = await _inFlight(client, rule);
+      final key = warpKey(Uri.parse(rule.url));
+      final replaced = [
+        for (final r in mocks.mine.values)
+          if (r.method == rule.method && warpKey(Uri.parse(r.url)) == key) r.id,
+      ];
+      replaced.forEach(mocks.mine.remove);
       mocks.mine[rule.id] = rule;
       _absorb(mocks, state);
       _watch(session, mocks);
-      return MockAdded(state.rules.firstWhere((r) => r['id'] == rule.id), state, inFlight: inFlight);
+      return MockAdded(state.rules.firstWhere((r) => r['id'] == rule.id), state,
+          inFlight: inFlight, replaced: replaced);
     });
   }
 
@@ -111,6 +120,7 @@ class MockEngine {
       return profile.requests
           .where((r) => r.method == rule.method && warpKey(r.uri) == key && r.response?.endTime == null)
           .where((r) => !(r.request?.hasError ?? false) && !(r.response?.hasError ?? false))
+          .where((r) => mockMarkerOf(r) == null)
           .length;
     } on Object {
       return null;
@@ -127,6 +137,7 @@ class MockEngine {
       }
       final state = await client.call('list');
       _absorb(mocks, state);
+      _watch(session, mocks);
       return state;
     });
   }
@@ -169,11 +180,11 @@ class MockEngine {
       if (await client.isRegistered()) {
         final before = (await client.call('list')).rules.where((r) => id == null || r['id'] == id).toList();
         removed = [...before, ...mineBefore.where((m) => !before.any((b) => b['id'] == m['id']))];
-        state = await client.remove(id: id);
+        state = await client.remove(id: id, by: owner);
       }
       mocks.mine.removeWhere((k, _) => id == null || k == id);
       _absorb(mocks, state);
-      _stopIfIdle(mocks);
+      _watch(session, mocks);
       return (removed: removed, state: state);
     });
   }
@@ -189,7 +200,7 @@ class MockEngine {
     await mocks.locked(() async {
       try {
         final client = await _client(session);
-        if (await client.isRegistered()) await client.remove(owner: owner);
+        if (await client.isRegistered()) await client.remove(owner: owner, by: owner);
       } on Object {
         return;
       }
@@ -208,6 +219,7 @@ class MockEngine {
   }
 
   void _watch(AttachedSession session, _SessionMocks mocks) {
+    if (mocks.mine.isEmpty && mocks.inApp.isEmpty) return;
     mocks.timer ??= Timer.periodic(_renewEvery, (_) => unawaited(_tick(mocks)));
     if (identical(mocks.watched, session)) return;
     mocks.watched = session;
@@ -219,7 +231,7 @@ class MockEngine {
       mocks.events = service.onExtensionEvent.where((e) => e.extensionKind == warpEvent).listen((e) {
         final data = e.extensionData?.data ?? const {};
         final reason = '${data['reason']}';
-        if (reason == 'expired') return;
+        if (reason == 'expired' || data['by'] == owner) return;
         for (final id in (data['removed'] as List?) ?? const []) {
           _drop(mocks, '$id', reason);
         }
@@ -250,15 +262,23 @@ class MockEngine {
           _endIfDead(mocks);
           return false;
         }
-        if (mocks.mine.isEmpty) {
-          _stopIfIdle(mocks);
+        if (mocks.mine.isEmpty && mocks.inApp.isEmpty) {
+          _stop(mocks);
           return true;
         }
         _watch(session, mocks);
         try {
           final client = await _client(session);
           if (!await client.isRegistered()) {
-            await _reinstall(session, mocks, client);
+            if (mocks.mine.isEmpty) {
+              mocks.inApp = const [];
+            } else {
+              await _reinstall(session, mocks, client);
+            }
+            return true;
+          }
+          if (mocks.mine.isEmpty) {
+            _absorb(mocks, await client.call('list'));
             return true;
           }
           var state = await client.renew(owner);
@@ -272,7 +292,7 @@ class MockEngine {
             await _reinstall(session, mocks, client, restarted: missing.any((id) => state.gone[id] == null));
             return true;
           }
-          if (state.uncovered || ++mocks.ticks % _adoptEveryNTicks == 0) state = await client.adoptClients();
+          state = await client.adoptClients();
           _reportBlocked(mocks, state);
           _absorb(mocks, state);
           return true;
@@ -285,32 +305,39 @@ class MockEngine {
       {bool restarted = true}) async {
     await client.register();
     var state = await client.adoptClients();
-    for (final rule in mocks.mine.values) {
+    for (final rule in [...mocks.mine.values]) {
       state = await client.add(rule, hits: mocks.hits[rule.id] ?? 0);
     }
     final now = DateTime.now();
     final clock = now.toIso8601String().substring(11, 19);
     if (restarted) {
       mocks.reinstalledAt = now;
-      mocks.blockedSeen = 0;
+      mocks.seen.clear();
       _notices.add('The app restarted; ${mocks.mine.length} mock(s) were reinstalled at $clock. '
           'Requests it sent before then, writes included, were NOT covered and reached the real server.');
     } else {
       _notices.add('The mock lease ran out (glint could not renew it in time); the rules were put back at $clock. '
-          'Matching requests sent meanwhile reached the real server.');
+          'Matching reads sent meanwhile reached the real server. Matching writes failed unsent for the first '
+          '${warpBlockSeconds ~/ 60} minutes, and any sent after that reached it.');
     }
     _absorb(mocks, state);
     return state;
   }
 
   void _reportBlocked(_SessionMocks mocks, WarpState state) {
-    final blocked = state.count('blocked');
-    if (blocked > mocks.blockedSeen) {
-      _notices.add('${blocked - mocks.blockedSeen} matching request(s) were failed without being sent or mocked, '
-          'because the app replaced HttpOverrides and glint could not be sure it covered the client. '
-          'glint has taken over again.');
+    const reasons = {
+      'blocked': 'because the app replaced HttpOverrides; glint has taken over again',
+      'unadopted': 'because their HttpClient was made under another HttpOverrides; glint has adopted it now',
+      'zoned': 'because they ran inside HttpOverrides.runZoned or runWithHttpOverrides. glint cannot mock requests '
+          'made there, so they keep failing while the rule exists',
+      'lapsed': 'because the mock lease had run out while glint could not renew it; the rule is active again',
+    };
+    for (final MapEntry(key: name, value: why) in reasons.entries) {
+      final total = state.count(name);
+      final fresh = total - (mocks.seen[name] ?? 0);
+      if (fresh > 0) _notices.add('$fresh matching request(s) failed in the app without being sent, $why.');
+      mocks.seen[name] = total;
     }
-    mocks.blockedSeen = blocked;
   }
 
   void _endIfDead(_SessionMocks mocks) {
@@ -321,10 +348,6 @@ class MockEngine {
     }
     _sessions.remove(mocks.sessionId);
     _stop(mocks);
-  }
-
-  void _stopIfIdle(_SessionMocks mocks) {
-    if (mocks.mine.isEmpty) _stop(mocks);
   }
 
   void _stop(_SessionMocks mocks) {
