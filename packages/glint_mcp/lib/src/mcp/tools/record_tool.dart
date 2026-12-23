@@ -32,7 +32,7 @@ class RecordTool extends GlintTool {
   Tool get definition => Tool(
         name: 'record',
         description:
-            'Record the screen while running steps, then return the distinct frames as PNG files, in order. For transitions or screens that only flash. steps:[{tool,args}] as in batch (optional). durationMs: passive capture, or the tail after the steps (default 400); everyMs: sample interval (default 50); distinctOnly (default true); maxFrames (default 12). errorKind: unsupportedBackendAction, appUnresponsive, backendToolError.',
+            'Record the screen while running steps, then return the distinct frames as PNG files, in order. For transitions or screens that only flash. steps:[{tool,args}] as in batch (optional). durationMs: passive capture, or the tail after the steps (default 400); everyMs: sample interval (default 50); distinctOnly (default true); maxFrames (default 12). errorKind: unsupportedBackendAction, appUnresponsive, deviceBusy, backendToolError.',
         inputSchema: ObjectSchema(
           properties: {
             'steps': batchStepsSchema(_maxSteps, description: 'Optional steps to run while recording. Max $_maxSteps.'),
@@ -141,15 +141,22 @@ class RecordTool extends GlintTool {
     final ScreenRecording recording;
     try {
       recording = await session.backend.startRecording('${dir.path}/video.mp4');
+    } on BackendFailure catch (e) {
+      return StructuredResponse.backendError('could not start recording', e);
     } on BackendToolError catch (e) {
       return StructuredResponse.error(
         summary: 'could not start recording',
         errorKind: GlintErrorKind.backendToolError,
         detail: e.stderr,
-        nextSteps: const [
-          'only one recording per simulator at a time',
-          'try `xcrun simctl io <udid> recordVideo --codec=h264 /tmp/t.mp4` to see the error',
-        ],
+        nextSteps: e.stderr.contains('already in progress')
+            ? const [
+                'another recording holds this simulator: wait for its owner to stop it, then record again',
+                'if nothing is recording, a recorder was killed: shut the simulator down and boot it again',
+              ]
+            : const [
+                'only one recording per simulator at a time',
+                'try `xcrun simctl io <udid> recordVideo --codec=h264 /tmp/t.mp4` to see the error',
+              ],
       );
     }
     app.activeRecording = recording;
@@ -167,12 +174,19 @@ class RecordTool extends GlintTool {
       stopRequestedAt = DateTime.now();
       try {
         video = await recording.stop();
+      } on BackendFailure catch (e) {
+        app.activeRecording = null;
+        return StructuredResponse.backendError('the recording produced no finished video', e);
       } on BackendToolError catch (e) {
         app.activeRecording = null;
         return StructuredResponse.error(
-          summary: 'recording stopped but no video was written',
+          summary: 'the recording produced no finished video',
           errorKind: GlintErrorKind.backendToolError,
           detail: e.stderr,
+          nextSteps: const [
+            'record again',
+            'if it then says a recording is already in progress, shut the simulator down and boot it again',
+          ],
         );
       }
       app.activeRecording = null;

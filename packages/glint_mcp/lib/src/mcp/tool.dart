@@ -9,6 +9,7 @@ import '../../perception.dart' show InspectorReadError, SurfaceReplyLine, appBus
 import '../../runtime.dart';
 import 'app_news_reply.dart';
 import 'arg_aliases.dart';
+import 'batch_runner.dart' show kBatchStepTools;
 import 'call_diagnostics.dart';
 import 'envelope.dart';
 import 'explore/recorder.dart' show ExploreCall;
@@ -143,11 +144,13 @@ abstract class GlintTool {
     }
     final errors = tool.inputSchema.validate(args ?? const {}).where((e) => e.path.length <= 1).toList();
     if (errors.isEmpty) return null;
+    final holdsTypedText = const {'type', 'batch', 'record'}.contains(tool.name);
     return StructuredResponse.error(
       summary: '${tool.name}: invalid arguments',
       errorKind: GlintErrorKind.invalidArgument,
       detail: errors
-          .map((e) => '${e.path.isEmpty ? 'arguments' : e.path.join('.')}: ${e.details ?? e.error.name}')
+          .map((e) => '${e.path.isEmpty ? 'arguments' : e.path.join('.')}: '
+              '${holdsTypedText ? e.error.name : e.details ?? e.error.name}')
           .join('\n'),
       nextSteps: [
         'fix the arguments named in detail; accepted fields: '
@@ -702,7 +705,9 @@ abstract class GlintTool {
         timestamp: start,
         tool: definition.name,
         elapsedMs: elapsedMs,
-        summary: _shortSummary(response.summary),
+        summary: _shortSummary(definition.name == 'get_scene'
+            ? 'read the screen (${response.summary.split('\n').length} lines)'
+            : _logText(response.summary, request.arguments)),
         args: _scrubArgs(request.arguments),
         armed: response.data?['armed'] as Map<String, Object?>?,
       ));
@@ -716,9 +721,12 @@ abstract class GlintTool {
       timestamp: start,
       tool: definition.name,
       elapsedMs: elapsedMs,
-      summary: _shortSummary(response.summary),
+      summary: _shortSummary(_logText(response.summary, request.arguments)),
       errorKind: errorKind,
-      detail: response.data?['detail'] as String?,
+      detail: switch (response.data?['detail']) {
+        final String detail => _logText(detail, request.arguments),
+        _ => null,
+      },
       args: _scrubArgs(request.arguments),
     ));
     recordUsage(outcome: ToolOutcome.error, errorKind: errorKind.name);
@@ -745,23 +753,85 @@ abstract class GlintTool {
 
   int _resultBytes(StructuredResponse r) => r.wireBytes;
 
+  /// [text] without what was read off the screen: quoted strings the agent did not pass become their length, since they can be field values.
+  String _logText(String text, Map<String, Object?>? args) {
+    if (!kBatchStepTools.containsKey(definition.name) &&
+        !const {'batch', 'get_scene', 'record', 'resolve'}.contains(definition.name)) {
+      return text;
+    }
+    final passed = <Object?>{};
+    void collect(Object? value) {
+      if (value is Map) {
+        value.values.forEach(collect);
+      } else if (value is List) {
+        value.forEach(collect);
+      } else {
+        passed.add(value);
+      }
+    }
+
+    collect(_scrubArgs(args));
+    return text
+        .split('\n\n--- scene')
+        .first
+        .replaceAll(RegExp(r'\b(pinched|spread) .+? at \('), 'pinched at (')
+        .replaceAllMapped(RegExp('"([^"]*)"'), (m) => passed.contains(m[1]) ? m[0]! : '"<${m[1]!.length} chars>"');
+  }
+
   String _shortSummary(String s) {
     const max = 160;
     if (s.length <= max) return s;
     return '${s.substring(0, max - 1)}…';
   }
 
-  /// Drops the VM URI and keeps only the length of typed text, so the action log never holds what the agent typed.
+  /// Drops the VM URI and, in `type` calls and steps, every value not known to be safe, so the action log never holds what the agent typed.
   Map<String, Object?>? _scrubArgs(Map<String, Object?>? args) {
     if (args == null) return null;
+    final kept = {...args}..remove('vmUri');
+    if (definition.name == 'type') return _maskTypeArgs(kept);
+    if (definition.name != 'batch' && definition.name != 'record') return kept;
+    final known = registeredDefinition.inputSchema.properties ?? const {};
     return {
-      for (final e in args.entries)
-        if (e.key != 'vmUri')
-          e.key: definition.name == 'type' && e.key == 'text' && e.value is String
-              ? '<${(e.value as String).length} chars>'
-              : e.value,
+      for (final MapEntry(:key, :value) in kept.entries)
+        key: switch (value) {
+          final List steps when key == 'steps' => [for (final step in steps) _maskStep(step)],
+          _ when key != 'steps' && known.containsKey(key) => value,
+          _ => _masked(value),
+        },
     };
   }
+
+  static Object? _maskStep(Object? step) {
+    if (step is! Map) return _masked(step);
+    final tool = step['tool'];
+    final knownTool = kBatchStepTools.containsKey(tool);
+    if (knownTool && tool != 'type') return step;
+    return {
+      for (final MapEntry(:key, :value) in step.entries)
+        '$key': switch (value) {
+          _ when key == 'tool' && knownTool => value,
+          _ when key == 'app' || key == 'expectChange' => value,
+          final Map args when key == 'args' => _maskTypeArgs({for (final e in args.entries) '${e.key}': e.value}),
+          _ => _masked(value),
+        },
+    };
+  }
+
+  static Map<String, Object?> _maskTypeArgs(Map<String, Object?> args) => {
+        for (final MapEntry(:key, :value) in args.entries)
+          key: switch (value) {
+            null || bool() => value,
+            _ when const {'focus', 'glintId', 'into', 'app'}.contains(key) => value,
+            num() when key == 'keyDelayMs' || key == 'readyTimeoutMs' => value,
+            _ => _masked(value),
+          },
+      };
+
+  static Object? _masked(Object? value) => switch (value) {
+        null || bool() => value,
+        final String text => '<${text.length} chars>',
+        _ => '<hidden>',
+      };
 }
 
 /// The time a call may run before glint cancels it, unless its tool raises the ceiling for a wait the agent asked for.

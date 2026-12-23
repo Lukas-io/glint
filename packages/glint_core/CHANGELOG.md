@@ -4,6 +4,9 @@ Versions follow semver; before 1.0 a minor bump may break things.
 
 ## [Unreleased]
 
+- Adds `HelperStop`, a per-helper stop signal and grace period for `ProcessRegistry`.
+- Adds `ProcessRegistry.release` to stop tracking a helper without waiting for it.
+
 ## [0.2.0] - 2026-11-08
 
 - Adds `ProcessRegistry`, `killTree`, `ProcessTable` and `watchParentDeath` for helper processes.
