@@ -39,10 +39,9 @@ Not for: production observability, traffic outside `dart:io` HTTP, or release bu
 
 ```bash
 dart pub global activate glint_network
-glint_network install
 ```
 
-`glint_network install` is optional but recommended: it compiles a native binary that starts in under 100 ms, against about 270 ms without it, so the agent host never times out on a cold start. `glint_network update` later installs the newest release and compiles it again.
+The first start after activating builds a native server in the background and points the command at it (macOS and Linux; `GLINT_NETWORK_NO_AUTO_INSTALL=true` skips it). `glint_network install` does the same by hand. `glint_network update` later installs the newest release and compiles it again.
 
 An install from git (`dart pub global activate -s git ...`) keeps working; `glint_network update` moves it to pub.dev.
 
