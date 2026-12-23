@@ -1769,23 +1769,32 @@ class AttachTool extends GlintTool {
       return (vmUri: r.uri, deviceId: deviceId, error: null);
     } on LaunchError catch (e) {
       final detail = [e.message, if (e.logTail != null) '\n${e.logTail}'].join();
+      await replaced?.explainDrop();
+      final stopped = replaced != null && !replaced.deviceMode && !replaced.isLive;
+      final stoppedNote = stopped ? '; ${replaced.label}, which was running on $deviceId, was stopped for it' : '';
+      final reopen = [
+        if (stopped)
+          if (replaced.bundleId ?? replaced.package case final id?)
+            'go back to the app that was running: attach device:"$deviceId" launch:"$id"',
+      ];
       if (e.signing) {
         return failed(StructuredResponse.error(
           summary:
-              'Xcode could not sign $projectDir for the phone${signing == null ? '' : ' with team ${signing.team}'}',
+              'Xcode could not sign $projectDir for the phone${signing == null ? '' : ' with team ${signing.team}'}$stoppedNote',
           errorKind: GlintErrorKind.signingFailed,
           detail: detail,
           nextSteps: [
             if (signing != null && signing.others.isNotEmpty)
               'attach again with signingTeam:"<team>", one of ${signing.others.join(', ')}',
             'if another team owns the bundle id, give the app a bundle id of your own in Xcode (Runner > Signing & Capabilities)',
+            ...reopen,
           ],
         ).mergeData({
           'teams': [if (signing != null) signing.team, ...?signing?.others]
         }));
       }
       return failed(StructuredResponse.error(
-        summary: 'failed to launch $projectDir',
+        summary: 'failed to launch $projectDir$stoppedNote',
         errorKind: GlintErrorKind.targetNotFound,
         detail: detail,
         nextSteps: [
@@ -1796,6 +1805,7 @@ class AttachTool extends GlintTool {
           else
             'read detail for the full build log tail',
           'raise the wait for slow builds: config set launchTimeoutMs <ms>',
+          ...reopen,
         ],
       ));
     } finally {

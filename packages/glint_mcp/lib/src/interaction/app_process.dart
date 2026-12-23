@@ -74,6 +74,7 @@ class AppProcessProbe {
   }
 
   static final _exitCode = RegExp(r'code:([A-Za-z][\w-]*)\(0x[0-9a-fA-F]+\)');
+  static final _logPrefix = RegExp(r'^\d{4}-\d{2}-\d{2} [\d:.]+\s+\w+\s+\S+\[[^\]]*\]\s*');
   static const _exitCodeNames = {
     'force-quit': 'force-quit (the app was swiped away or killed from outside)',
     'crash': 'crashed',
@@ -89,7 +90,9 @@ class AppProcessProbe {
     if (RegExp(r'Removing assertions for terminated process', caseSensitive: false).hasMatch(line)) {
       return 'the process was terminated';
     }
-    return line.length > 240 ? '${line.substring(0, 239)}…' : line;
+    if (RegExp(r'\bvoluntary\b').hasMatch(line)) return 'the app closed itself';
+    final message = line.replaceFirst(_logPrefix, '');
+    return message.length > 240 ? '${message.substring(0, 239)}…' : message;
   }
 
   static int _lineRank(String line) {
