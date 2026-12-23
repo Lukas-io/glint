@@ -80,7 +80,7 @@ Future<void> _retireLegacyPackage() async {
     if (!'${list.stdout}'.split('\n').any((l) => l.startsWith('$legacyName '))) return;
     final r = await io.Process.run('dart', ['pub', 'global', 'deactivate', legacyName]);
     io.stderr.writeln(r.exitCode == 0
-        ? 'glint_network update: removed the old $legacyName package; the $legacyName command now runs glint_network.'
+        ? 'glint_network update: removed the old $legacyName package; set your MCP config command to glint_network, because the $legacyName command no longer captures.'
         : 'glint_network update: could not remove the old $legacyName package (${'${r.stderr}'.trim()}); '
             'run `dart pub global deactivate $legacyName` yourself.');
   } on io.ProcessException {

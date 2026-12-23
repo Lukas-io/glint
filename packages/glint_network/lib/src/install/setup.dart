@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import '../config/auto_attach_config.dart';
 import '../vm/dtd_discovery.dart';
 import 'install.dart' as install_cmd;
+import 'repo_layout.dart';
 import '../util/network_env.dart';
 
 /// `glint_network setup` — interactive first-run wizard.
@@ -78,15 +79,14 @@ Future<void> _stepScaffoldHostConfig() async {
     '${localExists ? "$localPath (exists)" : "$localPath (missing)"}.',
   );
 
-  for (final path in [if (globalExists) globalPath, if (localExists) localPath]) {
-    if (_hasMcpEntry(_readJson(path), 'flutter-network')) {
-      io.stdout.writeln(
-        'Found the old "flutter-network" entry in $path. Rename it to '
-        '"glint-network" and set its command to glint_network; the old '
-        'flutter_network_mcp command still works until then.',
-      );
-      return;
-    }
+  final retired = [
+    for (final path in [if (globalExists) globalPath, if (localExists) localPath])
+      ...retiredEntries(path, _readJson(path)),
+  ];
+  if (retired.isNotEmpty) {
+    io.stdout.writeln(retired.join('\n'));
+    io.stdout.writeln('Setup does not edit these. Make the change, then restart your agent host.');
+    return;
   }
   if (globalExists && _hasMcpEntry(_readJson(globalPath), 'glint-network')) {
     io.stdout.writeln(
@@ -210,6 +210,72 @@ bool _hasMcpEntry(Map<String, Object?> json, String key) {
   final servers = json['mcpServers'];
   if (servers is! Map) return false;
   return servers.containsKey(key);
+}
+
+/// One report per MCP entry in [config] that still uses a retired name, with its replacement.
+List<String> retiredEntries(String path, Map<String, Object?> config) {
+  final projects = config['projects'];
+  return [
+    ..._retiredServers(path, config['mcpServers']),
+    if (projects is Map)
+      for (final project in projects.entries)
+        if (project.value case final Map<dynamic, dynamic> settings)
+          ..._retiredServers('$path (project ${project.key})', settings['mcpServers']),
+  ];
+}
+
+List<String> _retiredServers(String location, Object? servers) => [
+      if (servers is Map)
+        for (final server in servers.entries)
+          if (server.value case final Map<dynamic, dynamic> entry)
+            if (_isRetired('${server.key}', entry)) _replacement(location, '${server.key}', entry),
+    ];
+
+bool _isRetired(String name, Map<dynamic, dynamic> entry) =>
+    name == 'flutter-network' || _runsLegacyCommand(entry) || _envNames(entry).any(_isLegacyEnvName);
+
+Iterable<String> _envNames(Map<dynamic, dynamic> entry) =>
+    entry['env'] is Map ? (entry['env'] as Map).keys.map((k) => '$k') : const [];
+
+bool _isLegacyEnvName(String name) => name.startsWith(legacyEnvPrefix);
+
+List<String> _args(Map<dynamic, dynamic> entry) =>
+    entry['args'] is List ? (entry['args'] as List).map((a) => '$a').toList() : const [];
+
+bool _runsLegacyCommand(Map<dynamic, dynamic> entry) =>
+    _isLegacyExecutable('${entry['command']}') || (_runsThroughDart(entry) && _args(entry).any(_isLegacyTarget));
+
+bool _runsThroughDart(Map<dynamic, dynamic> entry) =>
+    const {'dart', 'flutter', 'fvm'}.contains(p.basenameWithoutExtension('${entry['command']}'));
+
+bool _isLegacyExecutable(String command) => p.basenameWithoutExtension(command) == legacyName;
+
+/// A `dart run` target; a plain directory path is left alone because the data folder keeps the old name.
+bool _isLegacyTarget(String arg) =>
+    arg == legacyName || arg.endsWith(':$legacyName') || arg.endsWith('$legacyName.dart');
+
+String _replacement(String location, String name, Map<dynamic, dynamic> entry) {
+  final direct = _isLegacyExecutable('${entry['command']}');
+  final args = _args(entry);
+  final dartTarget = !direct && _runsThroughDart(entry) && args.any(_isLegacyTarget);
+  final env = entry['env'] is Map ? (entry['env'] as Map) : const {};
+  final replacement = <String, Object?>{
+    ...entry.cast<String, Object?>(),
+    if (direct) 'command': 'glint_network',
+    if (dartTarget) 'command': 'glint_network',
+    if (dartTarget) 'args': args.sublist(args.indexWhere(_isLegacyTarget) + 1),
+    if (env.isNotEmpty)
+      'env': {
+        for (final key in _envNames(entry))
+          if (!_isLegacyEnvName(key))
+            key: '<current value>'
+          else if (!env.containsKey(currentEnvName(key)))
+            currentEnvName(key): '<value of $key>',
+      },
+  };
+  final newName = name == 'flutter-network' ? 'glint-network' : name;
+  return 'Old names in $location, entry "$name". Replace it with:\n'
+      '"$newName": ${const JsonEncoder.withIndent('  ').convert(replacement)}';
 }
 
 /// Best-effort package-name extraction from a workspaceRoot path. The
