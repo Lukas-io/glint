@@ -8,35 +8,28 @@ import 'package:test/test.dart';
 void main() {
   group('detectLegacyUse', () {
     test('a clean glint_network setup has no notice', () {
-      final use = detectLegacyUse(env: const {}, parentCommand: 'sh /h/.pub-cache/bin/glint_network');
+      final use = detectLegacyUse(env: const {});
       expect(use.any, isFalse);
       expect(use.notice, isNull);
     });
 
     test('the bridge package asks for an update to the glint repository', () {
-      final use = detectLegacyUse(package: 'flutter_network_mcp', env: const {}, parentCommand: '');
-      expect(use.notice, contains('run `flutter_network_mcp update`'));
-      expect(use.notice, contains(legacySunset));
+      final use = detectLegacyUse(package: 'flutter_network_mcp', env: const {});
+      expect(use.notice, contains('Run `flutter_network_mcp update`'));
     });
 
-    test('pub\'s flutter_network_mcp wrapper is recognised as the old command', () {
-      final use = detectLegacyUse(
-          env: const {}, parentCommand: 'sh /Users/me/.pub-cache/bin/flutter_network_mcp --auto-attach=x');
-      expect(use.oldCommand, isTrue);
-      expect(use.notice, contains('rename the server entry to "glint-network"'));
+    test('the old entry point is recognised as the old command', () {
+      final use = detectLegacyUse(env: const {}, oldCommand: true);
+      expect(use.notice, contains('rename its entry to "glint-network"'));
     });
 
     test('the native shim marks the old command through the environment', () {
-      expect(detectLegacyUse(env: const {launchedAsEnv: 'flutter_network_mcp'}, parentCommand: '').oldCommand, isTrue);
+      expect(detectLegacyUse(env: const {launchedAsEnv: 'flutter_network_mcp'}).oldCommand, isTrue);
     });
 
     test('old env vars are listed with their new names', () {
-      final use = detectLegacyUse(env: const {'FLUTTER_NETWORK_MCP_TELEMETRY': 'on'}, parentCommand: '');
+      final use = detectLegacyUse(env: const {'FLUTTER_NETWORK_MCP_TELEMETRY': 'on'});
       expect(use.notice, contains('rename FLUTTER_NETWORK_MCP_TELEMETRY to GLINT_NETWORK_TELEMETRY'));
-    });
-
-    test('a path merely containing the old name is not the old command', () {
-      expect(launchedByLegacyCommand('dart run /src/flutter_network_mcp_fork/bin/glint_network.dart'), isFalse);
     });
   });
 

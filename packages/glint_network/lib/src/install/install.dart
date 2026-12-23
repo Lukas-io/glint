@@ -151,7 +151,8 @@ Future<void> runInstall(List<String> args) async {
 String? _resolveSourcePath() {
   final script = io.Platform.script.toFilePath();
   if (script.endsWith('.dart') && io.File(script).existsSync()) {
-    return script;
+    final current = p.join(p.dirname(script), 'glint_network.dart');
+    return p.basename(script) == '$legacyName.dart' && io.File(current).existsSync() ? current : script;
   }
 
   final installed = _installedPackageSource();

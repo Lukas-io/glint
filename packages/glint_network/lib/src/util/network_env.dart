@@ -3,7 +3,7 @@ import 'dart:io' as io;
 /// Prefix of glint_network's environment variables.
 const String envPrefix = 'GLINT_NETWORK_';
 
-/// Prefix the same variables had as flutter_network_mcp; still read, with a deprecation warning.
+/// Prefix the same variables had as flutter_network_mcp; retired, and mapped only so `update`, `install` and `setup` still find old settings.
 const String legacyEnvPrefix = 'FLUTTER_NETWORK_MCP_';
 
 /// [source] plus each legacy `FLUTTER_NETWORK_MCP_*` variable under its `GLINT_NETWORK_*` name, unless that name is already set.
