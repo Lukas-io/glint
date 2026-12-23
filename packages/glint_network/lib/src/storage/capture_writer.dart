@@ -166,7 +166,7 @@ class CaptureWriter {
       for (final entry in pending) {
         if (!vm.isConnected || !DateTime.now().isBefore(stopAt)) return;
         tried.add(entry.vmId);
-        await _fetchAndStoreBody(vm, sid, entry, searchOn: searchOn, timeout: flushFetchTimeout);
+        if (!await _fetchAndStoreBody(vm, sid, entry, searchOn: searchOn, timeout: flushFetchTimeout)) return;
       }
     }
   }
@@ -396,14 +396,15 @@ class CaptureWriter {
     );
     final searchOn = CapabilityConfig.instance.isEnabled(Category.search);
     for (final entry in pending) {
-      await _fetchAndStoreBody(vm, sid, entry, searchOn: searchOn);
+      if (!await _fetchAndStoreBody(vm, sid, entry, searchOn: searchOn)) return;
     }
   }
 
   /// Fetches one request's bodies from the VM and stores them, marking the row
   /// terminally fetched when the request is complete but body-less. Never
   /// throws. Shared by the periodic backfill and the teardown flush.
-  Future<void> _fetchAndStoreBody(
+  /// False when the database is locked or full, so the caller stops this pass.
+  Future<bool> _fetchAndStoreBody(
     VmClient vm,
     int sid,
     ({String vmId, String? isolateId, bool isComplete}) entry, {
@@ -411,7 +412,7 @@ class CaptureWriter {
     Duration? timeout,
   }) async {
     final isolateId = entry.isolateId ?? vm.isolateId;
-    if (isolateId == null) return;
+    if (isolateId == null) return true;
     try {
       final fetch = vm.getHttpProfileRequestForIsolate(isolateId, entry.vmId);
       final detail = await (timeout == null ? fetch : fetch.timeout(timeout));
@@ -434,9 +435,11 @@ class CaptureWriter {
       }
     } on sql.SqliteException catch (e) {
       _reportStoreFailure(entry.vmId, e);
+      return !_canRetry(e);
     } catch (_) {
       if (!entry.isComplete) _dao.bumpBodyFetchAttempt(sid, entry.vmId);
     }
+    return true;
   }
 
   /// Busy, locked, I/O and full-disk errors pass, so the same write is tried again instead of being skipped.

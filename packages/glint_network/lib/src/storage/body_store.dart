@@ -151,8 +151,7 @@ class BodyStore {
       _backupRetry.clear();
       return true;
     } catch (_) {
-      final discarded = !io.File(partial).existsSync() || !_stillOpen(path) || CapturesDao().purgeEpoch() != epoch;
-      if (discarded) return false;
+      if (!_stillOpen(path) || CapturesDao().purgeEpoch() != epoch) return false;
       _backupRetry.fail();
       rethrow;
     } finally {
