@@ -10,6 +10,9 @@ Versions follow semver; before 1.0 a minor bump may break things.
 - Fixes the size cap evicting again when `VACUUM` could not run. (#340)
 - Fixes search and eviction writes being left half done by a crash. (#340)
 - Improves `db_vacuum` memory use on large databases. (#340)
+- Fixes startup on Linux, including installs from `dart pub global activate`.
+- Fixes `glint_network install` failing for a pub.dev install.
+- Adds automatic native install after a `pub global activate` start, shown in `network_status`.
 
 ## [0.13.3] - 2026-11-08
 
