@@ -27,7 +27,7 @@ History mode: reads the `http_bodies` BLOB and slices.
 
 Slices are byte-exact (no semantic truncation). `offset` and the returned range refer to the raw body bytes. Returns `nextOffset` when more bytes remain; it is omitted on the last chunk.
 
-No bytes for the body: a normal (non-error) reply with `totalSize:0` and a `bodyStatus`: `empty` (the message had no body), `pending` (not backfilled yet: retry in ~2s, or the session ended first and the bytes are gone), or `unavailable` (lost before capture, with `fetchAttempts` + `reason`). `pending` and `unavailable` add a warning.
+No bytes for the body: a normal (non-error) reply with `totalSize:0` and a `bodyStatus`: `empty` (the message had no body), `pending` (not backfilled yet: retry in ~2s), `evicted` (removed by the size cap), `purged` (removed by `bodies_purge`), or `unavailable` (not stored, cause unknown: never saved, or removed since). All but `empty` add a warning; the last three carry `reason` and `nextStep`. A body that is not stored but whose text is still in the search index is returned with `source:"search-index"` and a warning.
 
 Body decryption: when `session_configure bodyDecryption:{...}` is on, the body is decrypted first, the reply carries top-level `decrypted:true`, and `totalSize` / `offset` / `nextOffset` count plaintext bytes. A body that does not fit the scheme is paged as captured, with `decrypted:false` and `decryptionFailed:"<reason>"` (never an error).
 

@@ -28,7 +28,7 @@ Fetches the full body (same live-VM / history path as `network_body`), parses it
 
 `bytes` is the minified-JSON byte size of that branch: the signal for where to drill. It is a size, not an offset into the raw body, so drill with `network_body_query jsonPath:` rather than computing `network_body` offsets from it. Beyond `maxDepth`, a container collapses to `{type, count|keys, bytes, truncated:"maxDepth"}`. Non-JSON, non-UTF-8, or a body over the 8 MB outline cap returns `outlineAvailable:false` with a `reason` and a `head` preview (the first `headBytes` bytes as UTF-8).
 
-A body with no bytes returns a normal reply with `totalSize:0` and a `bodyStatus` (`empty`, `pending`, or `unavailable`), same as `network_body`.
+A body with no bytes returns a normal reply with `totalSize:0` and a `bodyStatus` (`empty`, `pending`, `evicted`, `purged`, or `unavailable`), same as `network_body`.
 
 Body decryption: when `session_configure bodyDecryption:{...}` is on, the outline is built from the decrypted plaintext and the reply carries `decrypted:true`. A body that does not fit the scheme is outlined as captured, with `decrypted:false` and `decryptionFailed:"<reason>"` (never an error).
 
