@@ -137,112 +137,125 @@ class RecordTool extends GlintTool {
       }
     }
 
-    final dir = _prepareDir(app.id);
-    final ScreenRecording recording;
-    try {
-      recording = await session.backend.startRecording('${dir.path}/video.mp4');
-    } on BackendToolError catch (e) {
-      return StructuredResponse.error(
-        summary: 'could not start recording',
-        errorKind: GlintErrorKind.backendToolError,
-        detail: e.stderr,
-        nextSteps: const [
-          'only one recording per simulator at a time',
-          'try `xcrun simctl io <udid> recordVideo --codec=h264 /tmp/t.mp4` to see the error',
-        ],
-      );
-    }
-    app.activeRecording = recording;
-
-    final t0 = recording.startedAt;
-    late final DateTime stopRequestedAt;
-    BatchRun? run;
-    String? video;
-    try {
-      if (steps.isNotEmpty) {
-        run = await runBatchSteps(session, steps, stopOnNoChange: false);
-      }
-      await Future<void>.delayed(Duration(milliseconds: durationMs));
-    } finally {
-      stopRequestedAt = DateTime.now();
+    Future<StructuredResponse> capture() async {
+      final dir = _prepareDir(app.id);
+      final ScreenRecording recording;
       try {
-        video = await recording.stop();
+        recording = await session.backend.startRecording('${dir.path}/video.mp4');
       } on BackendToolError catch (e) {
-        app.activeRecording = null;
         return StructuredResponse.error(
-          summary: 'recording stopped but no video was written',
+          summary: 'could not start recording',
           errorKind: GlintErrorKind.backendToolError,
           detail: e.stderr,
+          nextSteps: const [
+            'only one recording per simulator at a time',
+            'try `xcrun simctl io <udid> recordVideo --codec=h264 /tmp/t.mp4` to see the error',
+          ],
         );
       }
-      app.activeRecording = null;
-    }
-    final wallMs = stopRequestedAt.difference(t0).inMilliseconds;
+      app.activeRecording = recording;
 
-    final bridge =
-        session.device is IosSimulator ? (session.device as IosSimulator).bridgePath : resolveIosBridgePath(null);
-    final extraction = await FrameExtractor(bridgePath: bridge).extract(
-      video: video,
-      outDir: '${dir.path}/frames',
-      everyMs: everyMs,
-      maxFrames: maxFrames,
-      distinctOnly: distinctOnly,
-    );
-
-    final frames = withHoldMs(extraction.frames, endMs: wallMs);
-    final drawn = touches ? await _drawTouches(app, bridge, video, t0, stopRequestedAt, dir) : null;
-    final warnings = <String>[
-      ...extraction.warnings,
-      if (drawn?.problem case final problem?) 'touches not drawn: $problem',
-      if (extraction.error != null)
-        'frames not extracted: ${extraction.error}. The video is at $video. '
-            'Build the bridge: cd native/ios_sim_bridge && swift build',
-      if (extraction.error == null && frames.isEmpty) await _whyNoFrames(session, video),
-      if (frames.length == 1)
-        'only one distinct frame in $wallMs ms: the screen did not change while '
-            'recording, or changed faster than everyMs=$everyMs',
-      if (extraction.capped) 'capped at maxFrames=$maxFrames; raise maxFrames or everyMs for more',
-      if (session.isDeviceMode) 'device mode: steps ran as coordinate gestures',
-    ];
-
-    final stepLines = run == null ? const <String>[] : [for (final o in run.outcomes) o.line(origin: t0)];
-
-    final attached = <String>[];
-    if (inline) {
-      for (final f in _spread(frames, 4)) {
-        attached.add((await session.modelImage(f.path, maxSize: 512)).image.path);
+      final t0 = recording.startedAt;
+      late final DateTime stopRequestedAt;
+      BatchRun? run;
+      String? video;
+      try {
+        if (steps.isNotEmpty) {
+          run = await runBatchSteps(session, steps, stopOnNoChange: false);
+        }
+        await Future<void>.delayed(Duration(milliseconds: durationMs));
+      } finally {
+        stopRequestedAt = DateTime.now();
+        try {
+          video = await recording.stop();
+        } on BackendToolError catch (e) {
+          app.activeRecording = null;
+          return StructuredResponse.error(
+            summary: 'recording stopped but no video was written',
+            errorKind: GlintErrorKind.backendToolError,
+            detail: e.stderr,
+          );
+        }
+        app.activeRecording = null;
       }
+      final wallMs = stopRequestedAt.difference(t0).inMilliseconds;
+
+      final bridge =
+          session.device is IosSimulator ? (session.device as IosSimulator).bridgePath : resolveIosBridgePath(null);
+      final extraction = await FrameExtractor(bridgePath: bridge).extract(
+        video: video,
+        outDir: '${dir.path}/frames',
+        everyMs: everyMs,
+        maxFrames: maxFrames,
+        distinctOnly: distinctOnly,
+      );
+
+      final frames = withHoldMs(extraction.frames, endMs: wallMs);
+      final drawn = touches ? await _drawTouches(app, bridge, video, t0, stopRequestedAt, dir) : null;
+      final warnings = <String>[
+        ...extraction.warnings,
+        if (drawn?.problem case final problem?) 'touches not drawn: $problem',
+        if (extraction.error != null)
+          'frames not extracted: ${extraction.error}. The video is at $video. '
+              'Build the bridge: cd native/ios_sim_bridge && swift build',
+        if (extraction.error == null && frames.isEmpty) await _whyNoFrames(session, video),
+        if (frames.length == 1)
+          'only one distinct frame in $wallMs ms: the screen did not change while '
+              'recording, or changed faster than everyMs=$everyMs',
+        if (extraction.capped) 'capped at maxFrames=$maxFrames; raise maxFrames or everyMs for more',
+        if (session.isDeviceMode) 'device mode: steps ran as coordinate gestures',
+      ];
+
+      final stepLines = run == null ? const <String>[] : [for (final o in run.outcomes) o.line(origin: t0)];
+
+      final attached = <String>[];
+      if (inline) {
+        for (final f in _spread(frames, 4)) {
+          attached.add((await session.modelImage(f.path, maxSize: 512)).image.path);
+        }
+      }
+      return StructuredResponse(
+        imagePaths: attached,
+        summary: [
+          describeFrames(frames, wallMs, distinctOnly: distinctOnly),
+          ...stepLines,
+          if (frames.isNotEmpty && attached.isEmpty)
+            'frames are PNG files under ${dir.path}/frames; read them in order',
+          if (attached.isNotEmpty) '${attached.length} of ${frames.length} frames attached in order',
+          if (drawn?.video case final v?) 'video with ${drawn!.count} touch(es) drawn: $v',
+        ].join('\n'),
+        warnings: warnings,
+        nextSteps: [
+          if (frames.isNotEmpty && attached.isEmpty)
+            'read ${frames.map((f) => f.path).take(4).join(", ")} to see what changed, or record again with inline:true',
+          if (frames.length == 1) 'record again with everyMs:16 for finer sampling',
+        ],
+        data: {
+          'video': video,
+          if (drawn?.video case final v?) 'touchesVideo': v,
+          'dir': dir.path,
+          'wallMs': wallMs,
+          if (extraction.durationMs != null) 'videoMs': extraction.durationMs,
+          'everyMs': everyMs,
+          'distinctOnly': distinctOnly,
+          'capped': extraction.capped,
+          if (extraction.tool != null) 'extractedWith': extraction.tool,
+          'frames': [for (final f in frames) f.toJson()],
+          if (run != null) 'steps': [for (final o in run.outcomes) o.toJson(origin: t0)],
+          if (session.isDeviceMode) 'mode': 'device',
+        },
+      );
     }
-    return StructuredResponse(
-      imagePaths: attached,
-      summary: [
-        describeFrames(frames, wallMs, distinctOnly: distinctOnly),
-        ...stepLines,
-        if (frames.isNotEmpty && attached.isEmpty) 'frames are PNG files under ${dir.path}/frames; read them in order',
-        if (attached.isNotEmpty) '${attached.length} of ${frames.length} frames attached in order',
-        if (drawn?.video case final v?) 'video with ${drawn!.count} touch(es) drawn: $v',
-      ].join('\n'),
-      warnings: warnings,
-      nextSteps: [
-        if (frames.isNotEmpty && attached.isEmpty)
-          'read ${frames.map((f) => f.path).take(4).join(", ")} to see what changed, or record again with inline:true',
-        if (frames.length == 1) 'record again with everyMs:16 for finer sampling',
-      ],
-      data: {
-        'video': video,
-        if (drawn?.video case final v?) 'touchesVideo': v,
-        'dir': dir.path,
-        'wallMs': wallMs,
-        if (extraction.durationMs != null) 'videoMs': extraction.durationMs,
-        'everyMs': everyMs,
-        'distinctOnly': distinctOnly,
-        'capped': extraction.capped,
-        if (extraction.tool != null) 'extractedWith': extraction.tool,
-        'frames': [for (final f in frames) f.toJson()],
-        if (run != null) 'steps': [for (final o in run.outcomes) o.toJson(origin: t0)],
-        if (session.isDeviceMode) 'mode': 'device',
-      },
-    );
+
+    await session.runs.pause(app.id);
+    String? restart;
+    late final StructuredResponse response;
+    try {
+      response = await capture();
+    } finally {
+      restart = await session.runs.resume(app.id);
+    }
+    return response.addWarnings([if (restart != null) restart]);
   }
 
   /// Writes video-touches.mp4 next to [video], with the touches sent between [from] and [to] drawn on it; `problem` says why not.

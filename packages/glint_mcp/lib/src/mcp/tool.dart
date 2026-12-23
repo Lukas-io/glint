@@ -281,7 +281,7 @@ abstract class GlintTool {
     GlintSession session,
     CallToolRequest request,
   ) async {
-    final start = DateTime.now();
+    var start = DateTime.now();
     Object? failure;
     final helpersBefore = ProcessRegistry.instance.startedCount;
     final aliasWarnings = <String>[];
@@ -296,6 +296,12 @@ abstract class GlintTool {
     final target = acceptsAllApps && requested == '*' ? null : requested;
     var app = session.active;
     if (session.active?.device.id case final id?) DeviceClaims().touch(id);
+    if (changesDevice(request.arguments ?? const {})) {
+      final matches = target == null ? null : session.matchApps(target);
+      final warning = await session.runs.beforeCall(matches == null ? app : matches.singleOrNull);
+      if (warning != null) aliasWarnings.add(warning);
+      start = DateTime.now();
+    }
     try {
       if (target == null) {
         response = observeRefusal(app, request.arguments ?? const {}) ??
@@ -609,7 +615,7 @@ abstract class GlintTool {
       return response;
     }
     if (present) return response;
-    await session.detach(deviceId: app.id);
+    await session.detach(deviceId: app.id, gone: true);
     return deviceGoneResponse(session, app);
   }
 
@@ -679,6 +685,15 @@ abstract class GlintTool {
       batchStep: batchStep,
     );
     if (call != null) session.explore.completeCall(app, call, definition.name, request.arguments, response);
+    final recorded = app ?? session.active;
+    final failedKind = response.isError ? (response.data?['errorKind'] as String?) : null;
+    session.runs.note(recorded,
+        tool: definition.name,
+        acted: failedKind != GlintErrorKind.invalidArgument.name && changesDevice(request.arguments ?? const {}),
+        args: request.arguments,
+        errorKind: failedKind,
+        start: start);
+    final usageFields = session.runs.usageFields(recorded?.id);
     final seq = session.actionLog.allocateSequence();
     final argKeys = UsageRecorder.argKeysFrom(request.arguments);
     final resultBytes = _resultBytes(response);
@@ -689,7 +704,7 @@ abstract class GlintTool {
           durationMs: elapsedMs,
           resultBytes: resultBytes,
           errorKind: errorKind,
-          diagnostics: {...diagnostics, ...helpers},
+          diagnostics: {...diagnostics, ...helpers, ...usageFields},
         );
 
     if (!response.isError) {

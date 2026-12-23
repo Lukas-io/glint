@@ -261,6 +261,10 @@ Future<BatchRun> runBatchSteps(
     final step = steps[i];
     onStepStart?.call(i + 1, step.tool);
     final tool = kBatchStepTools[step.tool]!;
+    final routed = step.args['app'] == null ? null : session.matchApps('${step.args['app']}');
+    final recording = tool.changesDevice(step.args)
+        ? await session.runs.beforeCall(routed == null ? session.active : routed.singleOrNull)
+        : null;
     final start = DateTime.now();
     final since = CallProgress.current?.mark();
     Object? failure;
@@ -269,7 +273,7 @@ Future<BatchRun> runBatchSteps(
         arguments: {...step.args}
           ..remove('app')
           ..remove('expectChange'));
-    final aliasWarnings = <String>[];
+    final aliasWarnings = <String>[if (recording != null) recording];
     final invalid = GlintTool.checkArguments(tool.definition, own, warnings: aliasWarnings);
     if (budget != null && invalid == null && step.tool == 'wait_for') {
       holdWaitToBudget(own.arguments!, budget - clock.elapsed, aliasWarnings);

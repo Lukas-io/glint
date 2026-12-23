@@ -39,6 +39,10 @@ class KillAppTool extends GlintTool {
       );
 
   @override
+  Duration callCeiling(GlintSession session, Map<String, Object?> args) =>
+      session.runs.recordingAny ? const Duration(minutes: 15) : super.callCeiling(session, args);
+
+  @override
   Future<StructuredResponse> handle(GlintSession session, CallToolRequest request) async {
     final args = request.arguments ?? const {};
     final deviceArg = args['device'] as String?;
@@ -88,8 +92,9 @@ class KillAppTool extends GlintTool {
 
     // 3. Detach when we were driving this device.
     if (isThisDevice) {
-      await session.detach(deviceId: deviceId);
+      final clips = await session.detach(deviceId: deviceId);
       done.add('detached');
+      done.addAll([for (final c in clips) 'clip ${c.line}']);
     }
 
     if (done.isEmpty) {

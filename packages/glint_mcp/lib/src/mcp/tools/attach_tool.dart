@@ -120,6 +120,12 @@ class AttachTool extends GlintTool {
               description:
                   'Attach for reading only, for an app on a device a person is using: get_scene, logs, screenshots, watch and wait_for work; taps, typing, scrolls, hot_reload and anything else that changes the app are refused (observeOnly). Takes no device claim and arms a watch for new app errors. Default false.',
             ),
+            'record': Schema.bool(
+              description:
+                  'Record the screen and save one short video per flow (name flows with session op:open), idle time '
+                  'cut, touches drawn; for reviewers. The video shows whatever is on screen. false stops. iOS simulator '
+                  'only. Default off, or on with env GLINT_RECORD=on.',
+            ),
             'showTouches': Schema.bool(
               description:
                   'Draw each touch (dot, trail, release ripple) for people watching or recording: in the Flutter '
@@ -151,6 +157,7 @@ class AttachTool extends GlintTool {
         response = await _showTouches(session, showTouches, response);
         response = _disarmObserve(session, response);
       }
+      response = await _recording(session, argBool(args, 'record'), response);
     }
     if (response.isError || session.updateNoticeShown) return response;
     final notice = updateNotice();
@@ -929,6 +936,44 @@ class AttachTool extends GlintTool {
     if (app.nativeReader is RunnerNativeReader) return 'ready';
     if (!config.iosNativeRunner) return 'off';
     return app.nativeRunnerNote?.startsWith('native reads stay') ?? false ? 'unavailable' : 'starting';
+  }
+
+  /// Turns flow recording on or off for the attached device; a failure is a warning, never a failed attach.
+  Future<StructuredResponse> _recording(GlintSession session, bool? arg, StructuredResponse response) async {
+    final id = response.data?['device'];
+    final app = id is String ? session.appFor(id) : null;
+    if (app == null) return response;
+    final runs = session.runs;
+    if (arg == false) runs.declined.add(app.id);
+    if (arg == true) runs.declined.remove(app.id);
+    if (arg == false || (app.observeOnly && runs.isRecording(app.id))) {
+      final clips = await runs.finish(app.id);
+      await runs.waitFor(clips);
+      if (arg != true) {
+        return response.mergeData({
+          'recording': {'on': false},
+          if (clips.isNotEmpty) 'clips': [for (final c in clips) c.toJson()],
+        }).copyWith(summary: '${response.summary}\nrecording: off${clips.map((c) => '\n${c.line}').join()}');
+      }
+    }
+    final wanted = arg ?? (runs.isRecording(app.id) || (runs.onByDefault && !runs.declined.contains(app.id)));
+    if (!wanted) return response;
+    final status = await runs.start(app);
+    final shown = response.mergeData({'recording': status.toJson()});
+    if (!status.on) {
+      return shown.addWarnings([
+        'not recording (${status.errorKind}): ${status.reason}${status.instead == null ? '' : '; ${status.instead}'}',
+      ]);
+    }
+    return shown.copyWith(
+      summary: '${response.summary}\nrecording: on, one video per flow in ${_tildePath(status.dir!)}. '
+          'The video shows whatever is on screen, typed text included',
+      warnings: [...shown.warnings, if (status.warning != null) status.warning!],
+      nextSteps: [
+        ...shown.nextSteps,
+        'name each flow before driving it: session op:open name:"sign in"; session op:close or detach renders its clip',
+      ],
+    );
   }
 
   /// Applies `showTouches` (the argument, else the session setting) and reports how the attached app took it; a failure is a warning, never a failed attach.

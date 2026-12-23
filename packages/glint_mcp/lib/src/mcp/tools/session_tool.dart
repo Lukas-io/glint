@@ -4,6 +4,7 @@ import 'package:glint_core/glint_core.dart' show HelperSnapshot, ProcessRegistry
 import '../../../interaction.dart';
 import '../../../observability.dart';
 import '../envelope.dart';
+import '../runs/run_recorder.dart';
 import '../session.dart';
 import '../tool.dart';
 
@@ -24,7 +25,9 @@ class SessionTool extends GlintTool {
   @override
   Tool get definition => Tool(
         name: 'session',
-        description: 'Session status and named runs. Ops: status (default: attached apps, '
+        description: 'Session status and named runs. When attach record:true is on, open starts a video clip for that '
+            'flow (rendering the previous one in the background), close and detach wait for the render, and '
+            'status/list give each clip\'s state, path, length and size. Ops: status (default: attached apps, '
             'with live:false and a reason for a device that is gone, active run, call counts), '
             'open (start a named run), close, note (annotate active), list (history), '
             'export (action-log slice for one run), detach (drop the active app, or `app:`, '
@@ -55,6 +58,10 @@ class SessionTool extends GlintTool {
       );
 
   @override
+  Duration callCeiling(GlintSession session, Map<String, Object?> args) =>
+      const {'close', 'detach'}.contains(args['op']) ? const Duration(minutes: 15) : super.callCeiling(session, args);
+
+  @override
   Future<StructuredResponse> handle(GlintSession session, CallToolRequest request) async {
     final args = request.arguments ?? const {};
     final op = (args['op'] as String?) ?? 'status';
@@ -79,6 +86,7 @@ class SessionTool extends GlintTool {
             run == null ? 'no named run open' : 'run "${run.name}" open since seq=${run.firstSeq}',
             '$seq tool call(s) logged this process',
             _helpersLine(helpers),
+            ..._clipLines(session.runs.clips),
           ].join('\n'),
           nextSteps: [
             for (final a in apps)
@@ -92,6 +100,7 @@ class SessionTool extends GlintTool {
             'activeApp': active?.id,
             'run': run?.toJson(),
             'calls': seq,
+            if (session.runs.clips.isNotEmpty) 'clips': [for (final c in session.runs.clips) c.toJson()],
             'helpers': [for (final h in helpers.mine) h.toReport()],
             if (helpers.others.isNotEmpty) 'otherGlintHelpers': [for (final h in helpers.others) h.toReport()],
             if (helpers.stale.isNotEmpty) 'staleHelpers': [for (final h in helpers.stale) h.toReport()],
@@ -108,20 +117,42 @@ class SessionTool extends GlintTool {
           return _bad('op=open requires `name`');
         }
         final s = mgr.open(name, seq);
+        final rendering = await session.runs.nextFlow(name);
+        final device = session.active?.device;
         return StructuredResponse(
-          summary: 'opened session "$name" (id=${s.id}) at seq=$seq',
-          data: {'session': s.toJson()},
+          summary: [
+            'opened session "$name" (id=${s.id}) at seq=$seq',
+            if (session.runs.recordingAny)
+              'recording this flow'
+            else if (device == null || device is IosSimulator)
+              'recording is off: attach record:true saves one video per flow',
+            ..._clipLines(rendering),
+          ].join('\n'),
+          data: {
+            'session': s.toJson(),
+            if (rendering.isNotEmpty) 'clips': [for (final c in rendering) c.toJson()],
+          },
         );
 
       case 'close':
         final s = mgr.close(seq);
-        if (s == null) {
+        if (s == null && !session.runs.recordingAny) {
           return _bad('no active session to close', const ['open one first: session op:open name:"..."']);
         }
-        return StructuredResponse(
-          summary: 'closed session "${s.name}" (id=${s.id}); '
-              'spans seq=${s.firstSeq}..${s.lastSeq ?? seq - 1}',
-          data: {'session': s.toJson()},
+        final clips = await session.runs.nextFlow(null);
+        await session.runs.waitFor(clips);
+        return _withClips(
+          StructuredResponse(
+            summary: [
+              if (s == null)
+                'ended the unnamed flow'
+              else
+                'closed session "${s.name}" (id=${s.id}); spans seq=${s.firstSeq}..${s.lastSeq ?? seq - 1}',
+              ..._clipLines(clips),
+            ].join('\n'),
+            data: {if (s != null) 'session': s.toJson()},
+          ),
+          clips,
         );
 
       case 'note':
@@ -141,14 +172,14 @@ class SessionTool extends GlintTool {
       case 'list':
         final all = mgr.history;
         return StructuredResponse(
-          summary: all.isEmpty
-              ? '(no sessions)'
-              : all
-                  .map((s) => '${s.isActive ? "* " : "  "}'
-                      '${s.id} "${s.name}" '
-                      'seq=${s.firstSeq}..${s.lastSeq ?? "—"}')
-                  .join('\n'),
+          summary: [
+            if (all.isEmpty) '(no sessions)',
+            for (final s in all)
+              '${s.isActive ? "* " : "  "}${s.id} "${s.name}" seq=${s.firstSeq}..${s.lastSeq ?? "—"}',
+            ..._clipLines(session.runs.clips),
+          ].join('\n'),
           data: {
+            if (session.runs.clips.isNotEmpty) 'clips': [for (final c in session.runs.clips) c.toJson()],
             'count': all.length,
             'active': mgr.active?.id,
             'sessions': all.map((s) => s.toJson()).toList(),
@@ -185,6 +216,20 @@ class SessionTool extends GlintTool {
         errorKind: GlintErrorKind.invalidArgument,
         nextSteps: nextSteps,
       );
+
+  static List<String> _clipLines(List<ClipInfo> clips) => [for (final c in clips) 'clip ${c.line}'];
+
+  /// [response] with the clips as data, plus what to do about any that did not come out whole.
+  static StructuredResponse _withClips(StructuredResponse response, List<ClipInfo> clips) {
+    if (clips.isEmpty) return response;
+    final broken = clips.where((c) => c.state == ClipState.failed || c.state == ClipState.incomplete);
+    return response.mergeData({
+      'clips': [for (final c in clips) c.toJson()]
+    }).addWarnings([
+      for (final c in broken)
+        'clip ${c.name} is ${c.state.name}: ${c.reason}. Do not report it as a full recording; see ${c.notes}',
+    ]);
+  }
 
   Future<Map<String, String>> _goneReasons(List<AppSession> apps) {
     final adb = apps.map((a) => a.device).whereType<AndroidDevice>().firstOrNull?.adbPath ?? 'adb';
@@ -243,16 +288,15 @@ class SessionTool extends GlintTool {
       for (final a in targets)
         if (session.launchedAppFor(a.id) != null) a
     ];
-    for (final a in targets) {
-      await session.detach(deviceId: a.id);
-    }
+    final clips = [for (final a in targets) ...await session.detach(deviceId: a.id)];
 
     final active = session.active;
     final remaining = session.apps;
     final what = targets.map((a) => '${a.label} on ${a.deviceName ?? a.id}').join(', ');
-    return StructuredResponse(
+    final response = StructuredResponse(
       summary: [
         'detached $what and released its device claim',
+        ..._clipLines(clips),
         active == null ? 'no active app' : 'active: ${active.label} on ${active.deviceName ?? active.id}',
         if (remaining.isEmpty)
           'nothing attached'
@@ -272,6 +316,7 @@ class SessionTool extends GlintTool {
         'attached': session.appsJson(),
       },
     );
+    return _withClips(response, clips);
   }
 }
 

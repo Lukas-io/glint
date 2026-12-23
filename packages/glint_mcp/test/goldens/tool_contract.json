@@ -74,6 +74,10 @@
         "type": "boolean",
         "description": "Attach for reading only, for an app on a device a person is using: get_scene, logs, screenshots, watch and wait_for work; taps, typing, scrolls, hot_reload and anything else that changes the app are refused (observeOnly). Takes no device claim and arms a watch for new app errors. Default false."
       },
+      "record": {
+        "type": "boolean",
+        "description": "Record the screen and save one short video per flow (name flows with session op:open), idle time cut, touches drawn; for reviewers. The video shows whatever is on screen. false stops. iOS simulator only. Default off, or on with env GLINT_RECORD=on."
+      },
       "showTouches": {
         "type": "boolean",
         "description": "Draw each touch (dot, trail, release ripple) for people watching or recording: in the Flutter app, and system-wide on an Android emulator. Omit to keep the current setting (off by default); config key showTouches toggles it."

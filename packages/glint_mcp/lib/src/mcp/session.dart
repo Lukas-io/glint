@@ -13,6 +13,7 @@ import '../runtime/flutter_runtime.dart';
 import '../runtime/vm_service_runtime.dart';
 import 'app_session.dart';
 import 'explore/recorder.dart';
+import 'runs/run_recorder.dart';
 import 'post_action.dart' show ScrollAnchor;
 import 'watch_registry.dart';
 
@@ -78,6 +79,9 @@ class GlintSession {
 
   /// The per-app screen graph built from every scene read and gesture, kept under the data dir.
   late final ExploreRecorder explore = ExploreRecorder();
+
+  /// One video per flow for each recording device; it outlives re-attaches and hot restarts.
+  late final RunRecorder runs = RunRecorder();
 
   /// Conditions the agent asked to be told about while it does something else, written to an events file.
   late final WatchRegistry watches = WatchRegistry(this);
@@ -287,16 +291,22 @@ class GlintSession {
 
   /// Detach one app (the active one by default) and drop it from the pool.
   /// When exactly one other app remains it becomes active.
-  Future<void> detach({String? deviceId}) async {
+  /// [gone] marks a recording incomplete and does not wait for its clip.
+  Future<List<ClipInfo>> detach({String? deviceId, bool gone = false}) async {
     final target = deviceId != null ? _pool[deviceId] : _active;
-    if (target == null) return;
+    if (target == null) return const [];
+    final clips = await runs.finish(target.id, gone: gone);
+    if (!gone) await runs.waitFor(clips);
     await _drop(target);
     await ProcessRegistry.instance.stopDevice(target.id);
     DeviceClaims().release(target.id);
     if (_active == null && _pool.length == 1) _active = _pool.values.single;
+    return clips;
   }
 
   Future<void> detachAll() async {
+    final clips = [for (final app in _pool.values.toList()) ...await runs.finish(app.id)];
+    await runs.waitFor(clips);
     for (final app in _pool.values.toList()) {
       await _drop(app);
       await ProcessRegistry.instance.stopDevice(app.id);
