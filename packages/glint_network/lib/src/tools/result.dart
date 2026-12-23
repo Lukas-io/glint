@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:dart_mcp/server.dart';
 
 import '../config/capabilities.dart';
+import '../mock/mock_engine.dart';
 import '../state/session.dart';
 import '../storage/captures_db.dart';
 import '../storage/database.dart';
@@ -49,6 +50,7 @@ CallToolResult jsonResult(
       };
     }
   }
+  enriched = _annotateMocks(enriched);
   final payload = isError ? enriched : _maybeAnnotatePendingAlerts(enriched, scopeSessionId);
   final pretty = const JsonEncoder.withIndent('  ').convert(payload);
   return CallToolResult(
@@ -56,6 +58,18 @@ CallToolResult jsonResult(
     structuredContent: payload,
     isError: isError,
   );
+}
+
+/// Says on every reply how many mocks are active, and what happened to them since the last one.
+Map<String, Object?> _annotateMocks(Map<String, Object?> data) {
+  final active = MockEngine.instance.activeCount;
+  final notices = MockEngine.instance.takeNotices();
+  if (active == 0 && notices.isEmpty) return data;
+  return {
+    ...data,
+    if (active > 0) 'mocksActive': active,
+    if (notices.isNotEmpty) 'warnings': [...notices, ...?(data['warnings'] as List?)],
+  };
 }
 
 /// Builds an error [CallToolResult]. Pass [kind] to tag the failure with a

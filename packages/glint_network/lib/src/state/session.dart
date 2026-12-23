@@ -4,6 +4,7 @@ import 'dart:io' as io;
 
 import 'package:vm_service/vm_service.dart' show HttpProfileRequest;
 
+import '../mock/mock_engine.dart';
 import '../storage/capture_writer.dart';
 import '../storage/captures_db.dart';
 import '../vm/dtd_client.dart';
@@ -439,6 +440,7 @@ class SessionRegistry {
   /// whether to disconnect DTD (typically only when [attachedCount] is
   /// now zero).
   Future<void> detachOne(AttachedSession s) async {
+    await MockEngine.instance.releaseSession(s);
     await s.captureWriter.stop(flush: true);
     await s.logStream.stop();
     await s.nativeLog?.stop();

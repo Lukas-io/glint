@@ -37,6 +37,8 @@ import 'tools/network_diff.dart';
 import 'tools/network_discover_dtd.dart';
 import 'tools/network_get.dart';
 import 'tools/network_list.dart';
+import 'tools/network_mock.dart';
+import 'tools/network_unmock.dart';
 import 'tools/network_query.dart';
 import 'tools/network_replay.dart';
 import 'tools/network_replay_as_test.dart';
@@ -90,7 +92,9 @@ base class FlutterNetworkMcpServer extends MCPServer with ToolsSupport, Resource
               'resources (glint-network://docs/...) — read them for deep '
               'usage. Only dart:io HTTP is captured: native SDK traffic '
               '(analytics, crash reporting, ads, maps) is invisible here, so '
-              'never conclude an SDK is idle from an empty capture.\n\n'
+              'never conclude an SDK is idle from an empty capture. To make one '
+              'endpoint of the running debug app fail, delay or answer with your '
+              'own content, use network_mock.\n\n'
               'When the user voices friction with these tools, or you hit a '
               'surprising tool error you have to work around, you may OFFER '
               '(at most once per conversation, only with a concrete repro) to '
@@ -126,6 +130,11 @@ base class FlutterNetworkMcpServer extends MCPServer with ToolsSupport, Resource
       _register(networkDiffSessionTool, networkDiffSession);
       _register(networkDriftTool, networkDrift);
       _register(networkReportTool, networkReport);
+    }
+
+    if (caps.isEnabled(Category.mock)) {
+      _register(networkMockTool, networkMock);
+      _register(networkUnmockTool, networkUnmock);
     }
 
     if (caps.isEnabled(Category.sockets)) {

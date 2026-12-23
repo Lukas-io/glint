@@ -757,6 +757,58 @@
       }
     }
   },
+  "network_mock": {
+    "type": "object",
+    "properties": {
+      "url": {
+        "type": "string",
+        "description": "Full endpoint, e.g. https://host/v1/orders. Scheme, host, port and path must match; the query is ignored, so leave it out. No wildcards."
+      },
+      "method": {
+        "type": "string",
+        "description": "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS."
+      },
+      "status": {
+        "type": "integer",
+        "description": "Answer with this status (200 to 599). Defaults to 200 when a body is given."
+      },
+      "json": {
+        "description": "Response body as any JSON value; sets content-type application/json. Not with `body`."
+      },
+      "body": {
+        "type": "string",
+        "description": "Response body as text. Not with `json`."
+      },
+      "headers": {
+        "type": "object",
+        "description": "Response headers, name to value.",
+        "properties": {},
+        "additionalProperties": {
+          "type": "string"
+        }
+      },
+      "fault": {
+        "type": "string",
+        "description": "`offline`: the connection fails as with no network. `reset`: closed with no response. `timeout`: never answered, so only the app's own timeout ends it. Not with status, body or headers."
+      },
+      "delayMs": {
+        "type": "integer",
+        "description": "Wait this long (up to 600000) before the answer or fault. Alone, on GET or HEAD, the real response follows the wait. Not with `timeout`."
+      },
+      "sessionId": {
+        "type": "integer",
+        "description": "Attached session. Omit when exactly one is attached."
+      },
+      "appNameContains": {
+        "type": "string",
+        "description": "Pick the session by app-name substring instead of sessionId."
+      }
+    },
+    "required": [
+      "url",
+      "method"
+    ]
+  },
   "network_query": {
     "type": "object",
     "properties": {
@@ -913,6 +965,27 @@
       "minCount": {
         "type": "integer",
         "description": "Drop endpoints with fewer than this many requests. Default 1."
+      }
+    }
+  },
+  "network_unmock": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "description": "Rule id from network_mock or the list."
+      },
+      "all": {
+        "type": "boolean",
+        "description": "Remove every rule."
+      },
+      "sessionId": {
+        "type": "integer",
+        "description": "Attached session. Omit when exactly one is attached."
+      },
+      "appNameContains": {
+        "type": "string",
+        "description": "Pick the session by app-name substring instead of sessionId."
       }
     }
   },

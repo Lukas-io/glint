@@ -39,6 +39,12 @@ enum ErrorKind {
   /// The session is still capturing, here or in another server process sharing the DB. Recovery: detach it first.
   sessionInUse('session_in_use'),
 
+  /// The app cannot take the in-app HTTP interceptor: no dart:io HTTP isolate, an AOT build, or SDK internals that differ. Recovery: run a debug build.
+  mockUnavailable('mock_unavailable'),
+
+  /// A rule that would let a write (not GET or HEAD) reach the real server. Recovery: answer it with a status or a fault.
+  writeNotForwarded('write_not_forwarded'),
+
   /// An unexpected failure with no more specific classification.
   internal('internal');
 
