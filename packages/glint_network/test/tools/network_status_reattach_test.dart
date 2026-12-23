@@ -18,7 +18,7 @@ void main() {
   }) =>
       AttachedSession(
         id: 5,
-        appName: 'Flutter - Device: iPhone 17 - Package: eats_mobile',
+        appName: 'Flutter - Device: iPhone 17 - Package: shop_app',
         vmServiceUri: 'ws://new',
         isolateId: 'isolates/1',
         vm: VmClient(),

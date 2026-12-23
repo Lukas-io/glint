@@ -15,7 +15,7 @@ import '../util/network_env.dart';
 ///   "epoch": 1780462678169,
 ///   "pid": 77534,
 ///   "dartVersion": "3.12.0 (stable) ...",
-///   "workspaceRoot": "/Users/lukasio/StudioProjects/eats_mobile",
+///   "workspaceRoot": "/Users/me/projects/shop_app",
 ///   "ideName": "Android Studio"
 /// }
 /// ```

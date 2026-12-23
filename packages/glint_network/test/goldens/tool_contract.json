@@ -162,7 +162,7 @@
       },
       "app": {
         "type": "string",
-        "description": "Allowlist pattern (case-insensitive substring of the app name, e.g. \"eats_mobile\"). Required for add/remove."
+        "description": "Allowlist pattern (case-insensitive substring of the app name, e.g. \"shop_app\"). Required for add/remove."
       },
       "deny": {
         "type": "string",
