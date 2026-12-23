@@ -122,9 +122,10 @@ class AttachTool extends GlintTool {
             ),
             'record': Schema.bool(
               description:
-                  'Record the screen and save one short video per flow (name flows with session op:open), idle time '
-                  'cut, touches drawn; for reviewers. The video shows whatever is on screen. false stops. iOS simulator '
-                  'only. Default off, or on with env GLINT_RECORD=on.',
+                  'Record the screen and save one short video per flow, idle time cut, touches drawn; the video shows '
+                  'whatever is on screen. When testing flows for a reviewer, pass true, then `session op:open '
+                  'name:"<flow>"` before each and `op:close` after the last. Not the `record` tool. false stops. '
+                  'iOS simulator only. Default off, or on with env GLINT_RECORD=on.',
             ),
             'showTouches': Schema.bool(
               description:
@@ -958,7 +959,7 @@ class AttachTool extends GlintTool {
     }
     final wanted = arg ?? (runs.isRecording(app.id) || (runs.onByDefault && !runs.declined.contains(app.id)));
     if (!wanted) return response;
-    final status = await runs.start(app);
+    final status = await runs.start(app, name: session.sessions.active?.name);
     final shown = response.mergeData({'recording': status.toJson()});
     if (!status.on) {
       return shown.addWarnings([

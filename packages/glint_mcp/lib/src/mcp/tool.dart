@@ -11,6 +11,7 @@ import 'arg_aliases.dart';
 import 'call_diagnostics.dart';
 import 'envelope.dart';
 import 'explore/recorder.dart' show ExploreCall;
+import 'runs/run_recorder.dart' show flowRecorderPurpose;
 import 'session.dart';
 import 'tool_args.dart';
 import 'tools/app_logs_tool.dart';
@@ -385,7 +386,7 @@ abstract class GlintTool {
     final started = ProcessRegistry.instance.startedSince(before);
     if (started.isEmpty) return response;
     final line =
-        'started helper process: ${started.map((h) => '${h.purpose}${h.device == null ? '' : ' on ${h.device}'} (pid ${h.pid})').join(', ')}; `session` lists them, detach or exit stops them';
+        'started helper process: ${started.map((h) => '${h.purpose == flowRecorderPurpose ? 'flow recorder (attach record:true)' : h.purpose}${h.device == null ? '' : ' on ${h.device}'} (pid ${h.pid})').join(', ')}; `session` lists them, detach or exit stops them';
     return response.copyWith(summary: '${response.summary}\n$line').mergeData({
       'helpersStarted': [for (final h in started) h.toReport()]
     });

@@ -125,10 +125,11 @@ Map<String, Object?> clipPlanJson({
 
 /// What the renderer reports back: the pieces it kept, with where each starts in the clip, and the cuts between them.
 class ClipResult {
-  ClipResult({required this.seconds, required this.pieces, required this.cuts});
+  ClipResult({required this.seconds, required this.pieces, required this.cuts, this.skipped = 0});
 
   factory ClipResult.fromJson(Map<String, Object?> j) => ClipResult(
         seconds: (j['duration'] as num).toDouble(),
+        skipped: (j['skipped'] as num?)?.toInt() ?? 0,
         pieces: [
           for (final p in (j['pieces'] as List).cast<Map<String, Object?>>())
             (
@@ -149,6 +150,9 @@ class ClipResult {
       );
 
   final double seconds;
+
+  /// Recordings the renderer could not read and left out.
+  final int skipped;
   final List<({int source, double from, double to, double at})> pieces;
   final List<({double at, double seconds, bool changed})> cuts;
 

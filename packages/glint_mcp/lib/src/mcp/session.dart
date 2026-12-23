@@ -246,17 +246,23 @@ class GlintSession {
     if (existing != null) await _drop(existing);
     final key = _vmKey(vmUri);
     final retained = _retainedLogs.where((r) => r.key == key).firstOrNull;
-    final app = await AppSession.connect(
-      vmUri: vmUri,
-      device: device,
-      runtimeFactory: _runtimeFactory,
-      appLogCapacity: config.appLogCapacity,
-      showTouches: !observe && config.showTouches,
-      appLogs: retained?.buffer,
-    );
-    if (CallProgress.cancelled) {
-      await app.dispose();
-      CallProgress.checkAlive();
+    final AppSession app;
+    try {
+      app = await AppSession.connect(
+        vmUri: vmUri,
+        device: device,
+        runtimeFactory: _runtimeFactory,
+        appLogCapacity: config.appLogCapacity,
+        showTouches: !observe && config.showTouches,
+        appLogs: retained?.buffer,
+      );
+      if (CallProgress.cancelled) {
+        await app.dispose();
+        CallProgress.checkAlive();
+      }
+    } on Object {
+      if (existing != null) await runs.finish(device.id);
+      rethrow;
     }
     _retainedLogs.remove(retained);
     _noteLostLogs(device.id, vmUri);

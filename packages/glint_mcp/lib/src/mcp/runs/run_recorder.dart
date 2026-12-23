@@ -8,6 +8,9 @@ import '../app_session.dart';
 import 'clip_plan.dart';
 import 'run_timeline.dart';
 
+/// The helper purpose of a flow's recorder process.
+const flowRecorderPurpose = 'flow-recording';
+
 /// Set to `on` to record every flow without passing `record:true` to attach.
 const recordEnv = 'GLINT_RECORD';
 
@@ -40,7 +43,7 @@ class RunStatus {
       };
 }
 
-enum ClipState { rendering, ready, failed, incomplete }
+enum ClipState { rendering, ready, failed, incomplete, removed }
 
 /// One flow's clip as `session` lists it.
 class ClipInfo {
@@ -79,7 +82,7 @@ class ClipInfo {
         if (state == ClipState.failed || state == ClipState.incomplete) ...{
           'errorKind': 'backendToolError',
           'nextSteps': [
-            if (raw.isNotEmpty) 'the raw recordings listed in raw still play',
+            if (raw.isNotEmpty) 'the raw recordings listed in raw are kept',
             'fix what reason names, then run the flow again before calling it verified',
           ],
         },
@@ -99,6 +102,7 @@ class RunRecorder {
   static const _tick = Duration(seconds: 5);
   static const _clockJump = Duration(seconds: 3);
   static const _renderLimit = Duration(minutes: 10);
+  static const _restartLimit = Duration(seconds: 20);
 
   final String root;
   final Map<String, String> _environment;
@@ -111,6 +115,8 @@ class RunRecorder {
   final List<ClipInfo> clips = [];
   final List<Map<String, Object?>> _telemetry = [];
   Future<void> _renders = Future.value();
+  final Set<_DeviceRecorder> _finishing = {};
+  Future<void>? _closing;
   bool _exiting = false;
 
   bool get onByDefault => const {
@@ -125,8 +131,8 @@ class RunRecorder {
 
   String? dirFor(String deviceId) => _devices[deviceId]?.dir.path;
 
-  /// Turns recording on for [app]'s device; a failure is returned, never thrown.
-  Future<RunStatus> start(AppSession app) async {
+  /// Turns recording on for [app]'s device with a first flow called [name]; a failure is returned, never thrown.
+  Future<RunStatus> start(AppSession app, {String? name}) async {
     final refused = _refusal(app);
     if (refused != null) return refused;
     final existing = _devices[app.id];
@@ -145,7 +151,7 @@ class RunRecorder {
         );
       }
       await _prune();
-      final rec = _DeviceRecorder(app, dir);
+      final rec = _DeviceRecorder(app, dir)..flow = _Flow(name);
       _devices[app.id] = rec;
       final error = await rec.locked(() => _startSegment(rec));
       if (error != null) {
@@ -201,24 +207,32 @@ class RunRecorder {
     return null;
   }
 
-  /// Restarts a stopped or old recording before a call that acts; returns a warning when it cannot.
+  /// Restarts a stopped or old recording before a call that acts; returns a warning when it cannot, and never blocks the call.
   Future<String?> beforeCall(AppSession? app) async {
     final rec = app == null ? null : _devices[app.id];
     if (rec == null) return null;
     rec.app = app!;
     rec.lastCall = DateTime.now();
-    return rec.locked(() async {
-      if (rec.paused) return null;
-      if (rec.slept(_clockJump) case final slept?) await _endAfterSleep(rec, slept);
-      final live = rec.live;
-      if (live != null && !live.dead && DateTime.now().difference(live.segment.from) < rotateAfter) return null;
-      await _endSegment(rec);
-      final error = await _startSegment(rec);
-      if (error == null) return null;
-      rec.flow.incomplete ??= 'the recording could not restart';
-      return 'not recording this call: $error';
-    });
+    try {
+      final error = await _keepRecording(rec).timeout(_restartLimit);
+      return error == null ? null : 'not recording this call: $error';
+    } on CallAbandoned {
+      rethrow;
+    } on Object catch (e) {
+      return 'not recording this call: ${redactSecrets('$e')}';
+    }
   }
+
+  Future<String?> _keepRecording(_DeviceRecorder rec) => rec.locked(() async {
+        if (rec.paused) return null;
+        if (rec.slept(_clockJump) case final slept?) await _endAfterSleep(rec, slept);
+        final live = rec.live;
+        if (live != null && !live.dead && DateTime.now().difference(live.segment.from) < rotateAfter) return null;
+        await _endSegment(rec);
+        final error = await _startSegment(rec);
+        if (error != null) rec.flow.incomplete ??= 'the recording could not restart';
+        return error;
+      });
 
   /// Adds a finished call, its touches and any new app errors to the current flow.
   void note(
@@ -231,9 +245,26 @@ class RunRecorder {
   }) {
     final rec = app == null ? null : _devices[app.id];
     if (rec == null) return;
-    rec.app = app!;
+    try {
+      _record(rec, app!, tool: tool, acted: acted, args: args, errorKind: errorKind, start: start);
+    } on Object {
+      rec.flow.incomplete ??= 'a step could not be noted';
+    }
+  }
+
+  void _record(
+    _DeviceRecorder rec,
+    AppSession app, {
+    required String tool,
+    required bool acted,
+    required Map<String, Object?>? args,
+    required String? errorKind,
+    required DateTime start,
+  }) {
+    rec.app = app;
     final now = DateTime.now();
     rec.lastCall = now;
+    if (typedText(tool, args) case final typed?) rec.typed.add(typed);
     if (const {
       'batch',
       'record',
@@ -278,20 +309,27 @@ class RunRecorder {
     _save(rec);
   }
 
-  /// Ends the current clip on every recording device and starts one called [name], or an unnamed one; returns the clips now rendering.
-  Future<List<ClipInfo>> nextFlow(String? name) async {
-    final out = <ClipInfo>[];
+  /// Ends the current clip on every recording device and starts one called [name], or an unnamed one; `error` says why a new recording did not start.
+  Future<({List<ClipInfo> clips, String? error})> nextFlow(String? name) async {
+    final clips = <ClipInfo>[];
+    String? failure;
     for (final rec in _devices.values.toList()) {
       await rec.locked(() async {
-        await _endSegment(rec);
-        if (_finishFlow(rec) case final clip?) out.add(clip);
-        rec.flow = _Flow(name);
-        rec.paused = false;
-        final error = await _startSegment(rec);
-        if (error != null) rec.flow.incomplete = 'the recording did not start: $error';
+        try {
+          await _endSegment(rec);
+          if (_finishFlow(rec) case final clip?) clips.add(clip);
+          rec.flow = _Flow(name);
+          rec.paused = false;
+          final error = await _startSegment(rec);
+          if (error == null) return;
+          rec.flow.incomplete = 'the recording did not start: $error';
+          failure = error;
+        } on Object catch (e) {
+          failure = redactSecrets('$e');
+        }
       });
     }
-    return out;
+    return (clips: clips, error: failure);
   }
 
   /// Stops recording [deviceId] and renders its last clip; [gone] marks it incomplete because the device went away.
@@ -299,12 +337,19 @@ class RunRecorder {
     final rec = _devices.remove(deviceId);
     if (rec == null) return const [];
     rec.watchdog?.cancel();
-    return rec.locked(() async {
-      if (gone) rec.flow.incomplete = 'the device went away while recording';
-      await _endSegment(rec);
-      final clip = _finishFlow(rec);
-      return [if (clip != null) clip];
-    });
+    _finishing.add(rec);
+    try {
+      return await rec.locked(() async {
+        if (gone) rec.flow.incomplete = 'the device went away while recording';
+        await _endSegment(rec);
+        final clip = _finishFlow(rec);
+        return [if (clip != null) clip];
+      });
+    } on Object {
+      return const [];
+    } finally {
+      _finishing.remove(rec);
+    }
   }
 
   /// Stops the recording of [deviceId] so something else can record the display.
@@ -312,8 +357,12 @@ class RunRecorder {
     final rec = _devices[deviceId];
     if (rec == null) return;
     await rec.locked(() async {
-      await _endSegment(rec);
       rec.paused = true;
+      try {
+        await _endSegment(rec);
+      } on Object {
+        rec.flow.incomplete ??= 'a recording was lost';
+      }
     });
   }
 
@@ -335,12 +384,15 @@ class RunRecorder {
     });
   }
 
-  /// Finalises every raw recording and leaves rendering to the next start, since glint is about to exit.
-  Future<void> closeForExit() async {
+  /// Finalises every raw recording and leaves rendering to the next start; every exit path waits on the same run of it.
+  Future<void> closeForExit() => _closing ??= _close();
+
+  Future<void> _close() async {
     _exiting = true;
     final open = _devices.values.toList();
     _devices.clear();
     await Future.wait([
+      for (final rec in _finishing.toList()) rec.locked(() async {}),
       for (final rec in open)
         rec.locked(() async {
           rec.watchdog?.cancel();
@@ -416,7 +468,7 @@ class RunRecorder {
         () => SimctlRecording.start(
           udid: rec.app.id,
           path: path,
-          purpose: 'flow-clip',
+          purpose: flowRecorderPurpose,
         ),
       );
       final segment = RunSegment(path, recording.startedAt, note: note);
@@ -504,7 +556,7 @@ class RunRecorder {
         RunEvent(
           at: e.lastSeen,
           kind: RunEventKind.error,
-          text: redactSecrets(e.line),
+          text: maskTyped(redactSecrets(e.line), rec.typed),
         ),
       );
     }
@@ -630,6 +682,7 @@ class RunRecorder {
             jsonDecode('${r.stdout}'.trim().split('\n').last) as Map<String, Object?>,
           );
           tmp.renameSync(video);
+          if (result.skipped > 0) flow.incomplete ??= '${result.skipped} recording(s) could not be read';
         } else {
           final why = '${r.stderr}'.trim();
           problem = why.contains('unknown command') ? 'this glint-iossim is too old to render; rebuild it' : why;
@@ -689,7 +742,7 @@ class RunRecorder {
     await _prune();
   }
 
-  /// Removes the oldest runs until all of them fit in [maxBytes]; this run is never removed.
+  /// Removes the oldest runs, then this run's oldest finished clips, until all fit in [maxBytes].
   Future<void> _prune() async {
     final base = Directory(root);
     if (!base.existsSync()) return;
@@ -697,32 +750,66 @@ class RunRecorder {
       final runs = base.listSync().whereType<Directory>().toList()..sort((a, b) => a.path.compareTo(b.path));
       final sizes = {
         for (final run in runs)
-          run.path: run.listSync(recursive: true).whereType<File>().fold<int>(0, (n, f) => n + f.lengthSync()),
+          run.path: run.listSync(recursive: true).whereType<File>().fold<int>(0, (n, f) => n + _length(f.path)),
       };
       var total = sizes.values.fold<int>(0, (a, b) => a + b);
       for (final run in runs) {
-        if (total <= maxBytes) return;
+        if (total <= maxBytes) break;
         final name = run.uri.pathSegments.lastWhere((s) => s.isNotEmpty);
         final owner = int.tryParse(name.split('-').last);
         if (name == _run || (owner != null && Process.runSync('kill', ['-0', '$owner']).exitCode == 0)) continue;
         run.deleteSync(recursive: true);
         total -= sizes[run.path]!;
       }
+      _pruneOwnClips(total);
     } on FileSystemException {
       return;
     }
   }
 
+  void _pruneOwnClips(int total) {
+    final finished = [
+      for (final c in clips)
+        if (c.state != ClipState.rendering && (c.path != null || c.raw.isNotEmpty)) c,
+    ];
+    for (final clip in finished.take(finished.length - 1)) {
+      if (total <= maxBytes) return;
+      final files = [if (clip.path case final path?) path, ...clip.raw];
+      total -= files.fold<int>(0, (n, path) => n + _length(path));
+      for (final path in files) {
+        _delete(File(path));
+      }
+      clip
+        ..state = ClipState.removed
+        ..path = null
+        ..seconds = null
+        ..bytes = null
+        ..raw = const []
+        ..reason = 'removed to keep recordings under 2 GB';
+    }
+  }
+
+  static int _length(String path) {
+    final file = File(path);
+    return file.existsSync() ? file.lengthSync() : 0;
+  }
+
   static Future<int?> _freeBytes(String path) async {
-    final r = await runBounded(
-      'df',
-      ['-Pk', path],
-      timeout: const Duration(seconds: 5),
-      phase: 'checking free disk',
-    );
-    final columns = '${r.stdout}'.trim().split('\n').last.split(RegExp(r'\s+'));
-    final kilobytes = columns.length > 3 ? int.tryParse(columns[3]) : null;
-    return kilobytes == null ? null : kilobytes * 1024;
+    try {
+      final r = await Zone.root.run(
+        () => runBounded(
+          'df',
+          ['-Pk', path],
+          timeout: const Duration(seconds: 5),
+          phase: 'checking free disk',
+        ),
+      );
+      final columns = '${r.stdout}'.trim().split('\n').last.split(RegExp(r'\s+'));
+      final kilobytes = columns.length > 3 ? int.tryParse(columns[3]) : null;
+      return kilobytes == null ? null : kilobytes * 1024;
+    } on Object {
+      return null;
+    }
   }
 
   /// `NN-slug`, numbered after the clips already in [dir].
@@ -831,6 +918,7 @@ class _DeviceRecorder {
   AppSession app;
   final Directory dir;
   _Flow flow = _Flow(null);
+  final Set<String> typed = {};
   _Live? live;
   bool paused = false;
   Timer? watchdog;

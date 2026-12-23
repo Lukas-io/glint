@@ -117,20 +117,32 @@ class SessionTool extends GlintTool {
           return _bad('op=open requires `name`');
         }
         final s = mgr.open(name, seq);
-        final rendering = await session.runs.nextFlow(name);
+        final flow = await session.runs.nextFlow(name);
         final device = session.active?.device;
+        final recording = session.runs.recordingAny;
+        final failed = flow.error;
         return StructuredResponse(
           summary: [
-            'opened session "$name" (id=${s.id}) at seq=$seq',
-            if (session.runs.recordingAny)
-              'recording this flow'
-            else if (device == null || device is IosSimulator)
-              'recording is off: attach record:true saves one video per flow',
-            ..._clipLines(rendering),
+            if (!recording && (device == null || device is IosSimulator))
+              'opened flow "$name"; recording is off: attach record:true (the flow keeps this name)'
+            else
+              'opened flow "$name" (id=${s.id}) at seq=$seq',
+            if (recording)
+              failed == null
+                  ? 'recording this flow'
+                  : 'not recording this flow yet: $failed; glint tries again before the next action',
+            ..._clipLines(flow.clips),
           ].join('\n'),
+          warnings: [if (failed != null) 'this flow is not being recorded yet: $failed'],
           data: {
             'session': s.toJson(),
-            if (rendering.isNotEmpty) 'clips': [for (final c in rendering) c.toJson()],
+            if (failed != null)
+              'recording': RunStatus.off(
+                failed,
+                errorKind: 'backendToolError',
+                instead: 'run a step and check `session`, or attach record:true again',
+              ).toJson(),
+            if (flow.clips.isNotEmpty) 'clips': [for (final c in flow.clips) c.toJson()],
           },
         );
 
@@ -139,7 +151,7 @@ class SessionTool extends GlintTool {
         if (s == null && !session.runs.recordingAny) {
           return _bad('no active session to close', const ['open one first: session op:open name:"..."']);
         }
-        final clips = await session.runs.nextFlow(null);
+        final clips = (await session.runs.nextFlow(null)).clips;
         await session.runs.waitFor(clips);
         return _withClips(
           StructuredResponse(

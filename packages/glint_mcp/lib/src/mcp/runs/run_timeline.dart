@@ -63,6 +63,22 @@ const _pointerTools = {'tap', 'long_press', 'drag', 'swipe'};
 /// Tools whose `text` names what is on screen; anywhere else it is something the agent wrote.
 const _selectorTools = {..._pointerTools, 'scroll', 'scroll_to_find', 'wait_for', 'resolve', 'pinch'};
 
+/// What a call wrote into the app, kept in memory only so it can be masked out of error lines.
+String? typedText(String tool, Map<String, Object?>? args) {
+  final text = args?['text'];
+  if (text is! String || text.length < 3 || _selectorTools.contains(tool)) return null;
+  return text;
+}
+
+/// [line] without any of the [typed] strings, longest first.
+String maskTyped(String line, Set<String> typed) {
+  var out = line;
+  for (final text in typed.toList()..sort((a, b) => b.length.compareTo(a.length))) {
+    out = out.replaceAll(text, '<typed>');
+  }
+  return out;
+}
+
 /// The target of a call for the timeline: what was acted on, and only the length of anything typed.
 String? runTarget(String tool, Map<String, Object?>? args) {
   if (args == null) return null;
