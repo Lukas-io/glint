@@ -331,6 +331,11 @@ do {
             touches: URL(fileURLWithPath: args[3]),
             out: URL(fileURLWithPath: args[4]))
 
+    case "clip":
+        // Render one flow's clip from its raw recordings and a plan of what to keep.
+        guard args.count == 4 else { die("usage: glint-iossim clip <plan.json> <out.mp4>") }
+        try ClipRender.run(plan: URL(fileURLWithPath: args[2]), out: URL(fileURLWithPath: args[3]))
+
     case "ax-snapshot":
         // Read the iOS Simulator window's accessibility tree via macOS AXUIElement.
         // Works because the Simulator renders as a standard macOS window whose
