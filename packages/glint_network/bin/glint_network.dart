@@ -8,6 +8,8 @@ import 'package:glint_network/src/auto_attach.dart';
 import 'package:glint_network/src/config/auto_attach_config.dart';
 import 'package:glint_network/src/config/capabilities.dart';
 import 'package:glint_network/src/install/install.dart';
+import 'package:glint_network/src/install/self_install.dart';
+import 'package:glint_network/src/install/sqlite_handoff.dart';
 import 'package:glint_network/src/install/setup.dart';
 import 'package:glint_network/src/install/update.dart';
 import 'package:glint_network/src/server.dart';
@@ -16,6 +18,8 @@ import 'package:glint_network/src/alerts/alert_retention.dart';
 import 'package:glint_network/src/state/session.dart';
 import 'package:glint_network/src/storage/captures_db.dart';
 import 'package:glint_network/src/storage/database.dart';
+import 'package:glint_network/src/storage/sqlite_runtime.dart';
+import 'package:glint_network/src/storage_unavailable_server.dart';
 import 'package:glint_network/src/telemetry/audit_subcommand.dart';
 import 'package:glint_network/src/telemetry/usage_reporter.dart';
 import 'package:glint_network/src/telemetry/usage_subcommand.dart';
@@ -56,6 +60,23 @@ Future<void> main(List<String> args) async {
 Future<void> _runMain(List<String> args) async {
   final legacyNotice = legacyUse.notice;
   if (legacyNotice != null) io.stderr.writeln('glint_network: $legacyNotice');
+  if (args.firstOrNull == storageCheckCommand) {
+    io.exitCode = ensureSqlite() ? 0 : 70;
+    return;
+  }
+  const worksWithoutStorage = {'install', 'update', 'setup', '--help', '-h'};
+  if (!worksWithoutStorage.contains(args.firstOrNull) && !ensureSqlite()) {
+    final isSubcommand = !(args.firstOrNull?.startsWith('-') ?? true);
+    final reason = await handOffForSqlite(args, serving: !isSubcommand);
+    io.stderr.writeln('glint_network: SQLite could not be loaded ($reason).');
+    if (isSubcommand) {
+      io.exitCode = 70;
+      return;
+    }
+    StorageUnavailableServer.stdio(reason: reason, build: storageBuildStatus);
+    return;
+  }
+
   // Subcommands short-circuit ArgParser. Keep this dispatch FIRST so a
   // typo on the main flags doesn't pre-empt `install` / `update`.
   if (args.isNotEmpty) {
@@ -71,22 +92,6 @@ Future<void> _runMain(List<String> args) async {
       case 'setup':
         return runSetup(args.skip(1).toList());
     }
-  }
-
-  // JIT-mode startup nudge. The standard `dart pub global activate -s git`
-  // install ships a snapshot wrapper that recompiles on every spawn (~1–2s
-  // cold), which the MCP host can race and mark the server "Failed to
-  // connect". `bool.fromEnvironment('dart.vm.product')` is the canonical
-  // AOT-vs-JIT check — true only when compiled with `dart compile exe`.
-  final envForNudge = networkEnv;
-  if (!isAotBuild && envForNudge['GLINT_NETWORK_NO_JIT_NUDGE']?.toLowerCase() != 'true') {
-    io.stderr.writeln(
-      'glint_network: running in JIT mode — slow cold-start may '
-      'cause MCP host handshake timeouts ("Failed to connect" on first '
-      'attach, then success on the next probe). Run '
-      '`glint_network install` once for sub-100ms native startup. '
-      '(Set GLINT_NETWORK_NO_JIT_NUDGE=true to silence.)',
-    );
   }
 
   final parser = ArgParser()
@@ -319,6 +324,8 @@ Future<void> _runMain(List<String> args) async {
   // tamper-evident audit log, and POSTs to the collector when configured.
   // Fire-and-forget: never blocks the MCP-host handshake, never throws.
   unawaited(UsageReporter.maybeAutoShip());
+
+  unawaited(startSelfInstall());
 
   // Optional: watch DTD for new apps and auto-attach. CLI flag takes
   // priority; env var fallback is GLINT_NETWORK_AUTO_ATTACH=app1,app2.
