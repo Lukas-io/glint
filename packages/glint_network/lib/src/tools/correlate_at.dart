@@ -203,6 +203,7 @@ Map<String, Object?> _requestEntry(Map<String, Object?> r, int anchorMs) {
     'url': r['url'],
     if (r['status_code'] != null) 'statusCode': r['status_code'],
     if (mockMarkerOfRow(r) case final mocked?) 'mocked': mocked,
+    if (delayMarkerOfRow(r) case final delayed?) 'delayed': delayed,
     if (durUs != null) 'durationMs': durUs ~/ 1000,
     if (r['isolate_id'] != null) 'isolateId': r['isolate_id'],
   };

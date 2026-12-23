@@ -233,6 +233,7 @@ Map<String, Object?> _summary(Map<String, Object?> r) {
     'url': r['url'],
     if (r['status_code'] != null) 'statusCode': r['status_code'],
     if (mockMarkerOfRow(r) case final mocked?) 'mocked': mocked,
+    if (delayMarkerOfRow(r) case final delayed?) 'delayed': delayed,
     if (dur != null) 'durationMs': dur ~/ 1000,
   };
 }

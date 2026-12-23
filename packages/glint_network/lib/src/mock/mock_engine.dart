@@ -58,6 +58,9 @@ class _SessionMocks {
   DateTime? reinstalledAt;
   bool ticking = false;
   bool unreachable = false;
+  bool closed = false;
+  bool sweptForWrapper = false;
+  int adding = 0;
 
   /// Runs [body] after every earlier one, so a renewal never races an add or a remove.
   Future<T> locked<T>(Future<T> Function() body) {
@@ -80,6 +83,9 @@ class MockEngine {
   final Map<int, _SessionMocks> _sessions = {};
   final List<String> _notices = [];
   int _nextRule = 1;
+
+  /// What a long mock call is doing now, for progress reports.
+  String phase = 'waiting for the app';
 
   String nextRuleId() => 'm${_nextRule++}-$owner';
 
@@ -108,28 +114,37 @@ class MockEngine {
 
   Future<MockAdded> add(AttachedSession session, WarpRule rule) {
     final mocks = _of(session.id);
+    mocks.adding++;
     return mocks.locked(() async {
+      _checkOpen(mocks);
+      phase = 'installing the interceptor';
       final client = await _client(session);
       await client.register();
+      final key = warpKey(Uri.parse(rule.url));
+      final earlier = [
+        for (final r in mocks.mine.values)
+          if (r.method == rule.method && warpKey(Uri.parse(r.url)) == key) r,
+      ];
       final WarpState state;
       final int sweepMs;
       try {
+        phase = 'finding the app\'s existing HttpClients';
         sweepMs = (await client.adoptClients()).sweepMs;
+        phase = 'setting the rule';
         state = await client.add(rule);
       } catch (_) {
-        if (mocks.mine.isEmpty) {
-          unawaited(client.remove(owner: owner, by: owner).then((_) {}, onError: (_) {}));
-        }
+        _undo(client, mocks, rule, earlier.lastOrNull);
         rethrow;
       }
+      if (mocks.closed) {
+        await client.remove(id: rule.id, by: owner);
+        _checkOpen(mocks);
+      }
       final inFlight = await _inFlight(client, rule);
-      final key = warpKey(Uri.parse(rule.url));
-      final replaced = [
-        for (final r in mocks.mine.values)
-          if (r.method == rule.method && warpKey(Uri.parse(r.url)) == key) r.id,
-      ];
+      final replaced = [for (final r in earlier) r.id];
       replaced.forEach(mocks.mine.remove);
       mocks.mine[rule.id] = rule;
+      mocks.sweptForWrapper = false;
       for (final name in _reasons.keys) {
         mocks.seen.putIfAbsent(name, () => state.count(name));
       }
@@ -137,7 +152,31 @@ class MockEngine {
       _watch(session, mocks);
       return MockAdded(state.rules.firstWhere((r) => r['id'] == rule.id), state,
           inFlight: inFlight, replaced: replaced, sweepMs: sweepMs);
-    });
+    }).whenComplete(() => mocks.adding--);
+  }
+
+  void _checkOpen(_SessionMocks mocks) {
+    if (!mocks.closed) return;
+    throw WarpException(
+        WarpFailure.rejected, 'The session was detached while the mock was being set; nothing is mocked.');
+  }
+
+  /// Queues behind a failed add, which the app may still apply: puts the [earlier] rule back, else removes [rule].
+  void _undo(WarpClient client, _SessionMocks mocks, WarpRule rule, WarpRule? earlier) {
+    final undo = earlier == null
+        ? client.remove(id: rule.id, by: owner)
+        : client.add(earlier, hits: mocks.hits[earlier.id] ?? 0);
+    unawaited(undo.then((_) {}, onError: (_) {}));
+  }
+
+  /// Removes rules of this process that the app holds and this process does not.
+  Future<WarpState> _reconcile(WarpClient client, _SessionMocks mocks, WarpState state) async {
+    var latest = state;
+    for (final r in state.rules) {
+      if (r['owner'] != owner || mocks.mine.containsKey(r['id'])) continue;
+      latest = await client.remove(id: '${r['id']}', by: owner);
+    }
+    return latest;
   }
 
   Future<int?> _inFlight(WarpClient client, WarpRule rule) async {
@@ -162,7 +201,7 @@ class MockEngine {
       if (!await client.isRegistered()) {
         return mocks.mine.isEmpty ? WarpState.none() : await _reinstall(session, mocks, client);
       }
-      final state = await client.call('list');
+      final state = await _reconcile(client, mocks, await client.call('list'));
       _absorb(mocks, state);
       _watch(session, mocks);
       return state;
@@ -221,12 +260,15 @@ class MockEngine {
   Future<MockRelease?> releaseSession(AttachedSession session) async {
     final mocks = _sessions.remove(session.id);
     if (mocks == null) return null;
+    mocks.closed = true;
     _stop(mocks);
-    final count = mocks.mine.length;
-    if (count == 0) return null;
+    var count = mocks.mine.length + mocks.adding;
     String? failure;
+    phase = 'removing mocks';
     try {
       await mocks.locked(() async {
+        count = mocks.mine.length;
+        if (count == 0) return;
         final client = await _client(session);
         if (await client.isRegistered()) await client.remove(owner: owner, by: owner);
       }).timeout(const Duration(seconds: 5));
@@ -235,11 +277,34 @@ class MockEngine {
     } on Object catch (e) {
       failure = '$e';
     }
+    if (count == 0) return null;
     mocks.mine.clear();
     _notices.add(failure == null
         ? '$count mock(s) of session ${session.id} were removed because it was detached.'
         : 'Session ${session.id} was detached, but its $count mock(s) could NOT be removed: $failure $mocksLeftBehind');
     return MockRelease(session.id, count, failure);
+  }
+
+  /// Puts this process's rules into the app a session moved to; a warning when it could not yet.
+  Future<String?> carryOver(AttachedSession session) async {
+    final mocks = _sessions[session.id];
+    if (mocks == null || mocks.mine.isEmpty) return null;
+    Object? problem;
+    for (final wait in const [0, 150, 400, 900, 1800]) {
+      await Future<void>.delayed(Duration(milliseconds: wait));
+      try {
+        await mocks.locked(() async {
+          await _reinstall(session, mocks, await _client(session));
+          _watch(session, mocks);
+        });
+        return null;
+      } on Object catch (e) {
+        problem = e;
+      }
+    }
+    _watch(session, mocks);
+    return 'The app restarted and glint could NOT put ${mocks.mine.length} mock(s) back yet ($problem). Matching '
+        'requests, writes included, reach the real server until it does; glint keeps retrying.';
   }
 
   /// [releaseSession] for every attached app.
@@ -254,7 +319,7 @@ class MockEngine {
   }
 
   void _watch(AttachedSession session, _SessionMocks mocks) {
-    if (mocks.mine.isEmpty && mocks.inApp.isEmpty) return;
+    if (mocks.closed || (mocks.mine.isEmpty && mocks.inApp.isEmpty)) return;
     mocks.timer ??= Timer.periodic(_renewEvery, (_) {
       if (mocks.ticking) return;
       mocks.ticking = true;
@@ -296,6 +361,7 @@ class MockEngine {
   }
 
   Future<bool> _tick(_SessionMocks mocks) => mocks.locked(() async {
+        if (mocks.closed) return true;
         final session = SessionRegistry.instance.attachedById(mocks.sessionId);
         if (session == null) {
           _endIfDead(mocks);
@@ -318,10 +384,10 @@ class MockEngine {
             return true;
           }
           if (mocks.mine.isEmpty) {
-            _absorb(mocks, await client.call('list'));
+            _absorb(mocks, await _reconcile(client, mocks, await client.call('list')));
             return true;
           }
-          var state = await client.renew(owner);
+          var state = await _reconcile(client, mocks, await client.renew(owner));
           _reached(mocks);
           final present = {for (final r in state.rules) '${r['id']}'};
           final missing = mocks.mine.keys.where((id) => !present.contains(id)).toList();
@@ -333,10 +399,14 @@ class MockEngine {
             await _reinstall(session, mocks, client, restarted: missing.any((id) => state.gone[id] == null));
             return true;
           }
-          final needsSweep = state.uncovered ||
-              const ['unadopted', 'missed'].any((name) => state.count(name) > (mocks.seen[name] ?? 0));
+          bool rose(String name) => state.count(name) > (mocks.seen[name] ?? 0);
+          final wrapper = state.count('customClients') > 0;
+          final needsSweep = rose('missed') ||
+              rose('missedReads') ||
+              ((state.uncovered || rose('unadopted')) && !(wrapper && mocks.sweptForWrapper));
           _reportBlocked(mocks, state);
           if (needsSweep) {
+            mocks.sweptForWrapper = wrapper;
             state = await client.adoptClients();
             _noteSlowSweep(state);
           }
@@ -395,14 +465,16 @@ class MockEngine {
 
   static const _reasons = {
     'blocked': 'failed in the app without being sent, because the app replaced HttpOverrides; glint takes over again',
-    'unadopted': 'failed in the app without being sent, because their HttpClient was made under another '
-        'HttpOverrides; glint adopts it now',
+    'unadopted': 'failed in the app without being sent, because glint had not adopted their HttpClient. If the app\'s '
+        'HttpOverrides returns its own HttpClient type, call network_mock again to adopt the clients it has now',
     'zoned': 'failed in the app without being sent, because they ran inside HttpOverrides.runZoned or '
         'runWithHttpOverrides. glint cannot mock requests made there, so they keep failing while the rule exists',
     'lapsed': 'failed in the app without being sent, because the mock lease had run out while glint could not renew '
         'it; the rule is active again',
     'missed': 'to a URL with a mocked write may have REACHED the real server: their HttpClient sets its own findProxy '
         'and glint had not adopted it. glint adopts it now; check the server before trusting the result',
+    'missedReads': 'to a mocked URL reached the real server unmocked, because glint had not adopted their '
+        'HttpClient; glint adopts it now',
     'passFailed': 'passed through on a mocked URL failed to reach the server; the app saw a closed connection, not '
         'the real error',
   };

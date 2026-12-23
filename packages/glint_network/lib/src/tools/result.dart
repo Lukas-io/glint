@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dart_mcp/server.dart';
@@ -60,10 +61,19 @@ CallToolResult jsonResult(
   );
 }
 
+/// One tool call's reply; once given up on, the call must not consume what only a sent reply may.
+class ReplySlot {
+  bool abandoned = false;
+}
+
+/// Zone key of the running call's [ReplySlot].
+const replySlotKey = #glintReply;
+
 /// Says on every reply how many mocks are active, and what happened to them since the last one.
 Map<String, Object?> _annotateMocks(Map<String, Object?> data) {
   final active = MockEngine.instance.activeCount;
-  final notices = MockEngine.instance.takeNotices();
+  final abandoned = (Zone.current[replySlotKey] as ReplySlot?)?.abandoned ?? false;
+  final notices = abandoned ? const <String>[] : MockEngine.instance.takeNotices();
   if (active == 0 && notices.isEmpty) return data;
   return {
     ...data,

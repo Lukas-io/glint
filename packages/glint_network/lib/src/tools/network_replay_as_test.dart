@@ -147,6 +147,7 @@ FutureOr<CallToolResult> networkReplayAsTest(CallToolRequest request) async {
 
   final warnings = <String>[
     if (mockMarkerOfRow(row) != null) 'This response was mocked by glint: the test pins your mock, not the server.',
+    if (delayMarkerOfRow(row) != null) 'glint only delayed this request; the response is the server\'s own.',
     if (redactedCount > 0)
       '$redactedCount auth header(s) are redacted (commented out); fill them '
           'in for the test to pass.',

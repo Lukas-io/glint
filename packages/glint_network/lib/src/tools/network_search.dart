@@ -102,6 +102,7 @@ FutureOr<CallToolResult> networkSearch(CallToolRequest request) async {
         if (r['url'] != null) 'url': r['url'],
         if (r['status_code'] != null) 'statusCode': r['status_code'],
         if (stored == null ? null : mockMarkerOfRow(stored) case final mocked?) 'mocked': mocked,
+        if (stored == null ? null : delayMarkerOfRow(stored) case final delayed?) 'delayed': delayed,
         if (r['snippet'] != null) 'snippet': r['snippet'],
         if (r['rank'] != null) 'rank': r['rank'],
       });

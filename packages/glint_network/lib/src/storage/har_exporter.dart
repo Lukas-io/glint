@@ -43,8 +43,13 @@ class HarExporter {
         sink.writeln(jsonEncode({'type': 'session', ...session}));
         for (final r in requests) {
           final mocked = mockMarkerOfRow(r);
-          sink.writeln(
-              jsonEncode({'type': 'request', if (mocked != null) 'mocked': mocked, ..._redactRow(r, redactNames)}));
+          final delayed = delayMarkerOfRow(r);
+          sink.writeln(jsonEncode({
+            'type': 'request',
+            if (mocked != null) 'mocked': mocked,
+            if (delayed != null) 'delayed': delayed,
+            ..._redactRow(r, redactNames),
+          }));
         }
         await sink.flush();
       } finally {
@@ -88,8 +93,10 @@ class HarExporter {
     final respContentType = _firstHeader(respHeaders, 'content-type');
 
     final mocked = mockMarkerOfRow(r);
+    final delayed = delayMarkerOfRow(r);
     return {
       if (mocked != null) 'comment': 'MOCKED by glint ($mocked), not a server response',
+      if (delayed != null) 'comment': 'Real server response, delayed by glint ($delayed)',
       'startedDateTime': startUs == null
           ? '1970-01-01T00:00:00.000Z'
           : DateTime.fromMicrosecondsSinceEpoch(startUs).toUtc().toIso8601String(),

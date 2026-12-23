@@ -139,6 +139,8 @@ FutureOr<CallToolResult> networkDetach(CallToolRequest request) async {
   final stuck = <MockRelease>[];
   int totalHttp = 0, totalLogs = 0, totalAlerts = 0;
   final dao = CapturesDao();
+  final releases = await Future.wait([for (final s in targets) MockEngine.instance.releaseSession(s)]);
+  stuck.addAll(releases.nonNulls.where((m) => m.failure != null));
   for (final s in targets) {
     int httpCount = 0, logCount = 0, alertCount = 0;
     try {
@@ -172,8 +174,7 @@ FutureOr<CallToolResult> networkDetach(CallToolRequest request) async {
         'alerts': alertCount,
       },
     });
-    final mocks = await registry.detachOne(s);
-    if (mocks?.failure != null) stuck.add(mocks!);
+    await registry.detachOne(s);
   }
 
   for (final s in targets) {

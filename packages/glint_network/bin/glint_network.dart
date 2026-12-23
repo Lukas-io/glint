@@ -408,7 +408,7 @@ Future<void> _runMain(List<String> args) async {
 void _installLifecycleGuard(FlutterNetworkMcpServer server) {
   var exiting = false;
   void shutdown(String reason) {
-    if (exiting) io.exit(0);
+    if (exiting) return;
     exiting = true;
     io.stderr.writeln('glint_network: $reason — shutting down.');
     Timer(const Duration(seconds: 8), () => io.exit(0));

@@ -559,6 +559,7 @@ Map<String, Object?> liveSummary(HttpProfileRequest r) {
     ...sizeFields(r.response?.contentLength, key: 'responseContentLength', unknownKey: 'responseSizeKnown'),
     if (ct != null) 'responseContentType': ct,
     if (mockMarkerOf(r) case final mocked?) 'mocked': mocked,
+    if (delayMarkerOf(r) case final delayed?) 'delayed': delayed,
     if (reqErr || respErr) 'hasError': true,
     if (reqErr || respErr) 'error': r.request?.error ?? r.response?.error,
   };
@@ -584,6 +585,7 @@ Map<String, Object?> _historySummary(Map<String, Object?> r) {
     if (r['content_type'] != null) 'responseContentType': r['content_type'],
     if (r['isolate_id'] != null) 'isolateId': r['isolate_id'],
     if (mockMarkerOfRow(r) case final mocked?) 'mocked': mocked,
+    if (delayMarkerOfRow(r) case final delayed?) 'delayed': delayed,
     if ((r['has_error'] as int? ?? 0) != 0) 'hasError': true,
   };
 }

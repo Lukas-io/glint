@@ -128,6 +128,7 @@ FutureOr<CallToolResult> networkReplay(CallToolRequest request) async {
     final warnings = <String>[
       if (mockMarkerOfRow(row) != null)
         'This request was mocked by glint and never reached the server as captured; running the curl sends it for real.',
+      if (delayMarkerOfRow(row) != null) 'glint only delayed this request; the response is the server\'s own.',
     ];
     if (bodyIsBinary) {
       warnings.add(

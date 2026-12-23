@@ -190,6 +190,7 @@ FutureOr<CallToolResult> networkCorrelate(CallToolRequest request) async {
       if (row['url'] != null) 'url': row['url'],
       if (row['status_code'] != null) 'statusCode': row['status_code'],
       if (stored == null ? null : mockMarkerOfRow(stored) case final mocked?) 'mocked': mocked,
+      if (stored == null ? null : delayMarkerOfRow(stored) case final delayed?) 'delayed': delayed,
       if (startUs != null) 'startTimeMs': startUs ~/ 1000,
       if (row['snippet'] != null) 'snippet': row['snippet'],
     });
@@ -317,6 +318,7 @@ FutureOr<CallToolResult> networkCorrelate(CallToolRequest request) async {
                 if (m['url'] != null) 'url': m['url'],
                 if (m['statusCode'] != null) 'statusCode': m['statusCode'],
                 if (m['mocked'] != null) 'mocked': m['mocked'],
+                if (m['delayed'] != null) 'delayed': m['delayed'],
                 if (m['startTimeMs'] != null) 'startTimeMs': m['startTimeMs'],
               },
           ],
