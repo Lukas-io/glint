@@ -304,7 +304,7 @@ class AppSession {
     return app;
   }
 
-  /// Bind an OS-level device with no Flutter VM (screenshots + coordinates); an iOS simulator with a runner also reads the native screen.
+  /// Bind an OS-level device with no Flutter VM; an iPhone, and a simulator with a runner, also read the screen's text.
   static AppSession bindDevice({required DeviceTarget device}) {
     final app = AppSession._(
       device: device,
@@ -314,9 +314,20 @@ class AppSession {
     );
     if (device case IosSimulator(:final runner?, :final pixelsPerPoint)) {
       app.nativeReader = app._runnerReader(runner, device, pixelsPerPoint);
+    } else if (device is IosDevice) {
+      app.nativeReader = app._ocrReader(device);
     }
     return app;
   }
+
+  OcrNativeReader _ocrReader(IosDevice dev) => OcrNativeReader(
+        capture: () async {
+          final shot = await backend.screenshot('${Directory.systemTemp.path}/glint-native-${dev.udid}.png');
+          return shot.error == null ? shot.path : null;
+        },
+        recognize: readText,
+        devicePixelRatio: () => dev.devicePixelRatio,
+      );
 
   /// True when [query] names this session: device id, app identity, or a
   /// case-insensitive prefix of the app or device name.
@@ -384,14 +395,7 @@ class AppSession {
       IosSimulator() when (dev.runner ?? nativeRunner) != null =>
         _runnerReader((dev.runner ?? nativeRunner)!, dev, null),
       IosSimulator() => NativeSceneReader(udid: dev.udid, bridgePath: dev.bridgePath),
-      IosDevice() => OcrNativeReader(
-          capture: () async {
-            final shot = await backend.screenshot('${Directory.systemTemp.path}/glint-native-${dev.udid}.png');
-            return shot.error == null ? shot.path : null;
-          },
-          recognize: readText,
-          devicePixelRatio: () => dev.devicePixelRatio,
-        ),
+      IosDevice() => _ocrReader(dev),
       AndroidDevice() => AndroidNativeReader(
           serial: dev.serial,
           adbPath: dev.adbPath,

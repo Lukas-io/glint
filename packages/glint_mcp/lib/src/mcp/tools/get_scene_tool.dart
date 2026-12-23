@@ -316,10 +316,10 @@ class GetSceneTool extends GlintTool {
     }
   }
 
-  /// Device mode has no Flutter tree: the runner's read of the screen when attached with it, else a plain statement of what cannot be read.
+  /// Device mode has no Flutter tree: the runner's or a phone's text read of the screen when there is one, else a plain statement of what cannot be read.
   Future<StructuredResponse> _handleDeviceMode(GlintSession session) async {
     final reader = session.nativeReader;
-    if (reader is! RunnerNativeReader) {
+    if (reader is! RunnerNativeReader && reader is! OcrNativeReader) {
       final simulator = session.device is IosSimulator;
       final note = session.active?.nativeRunnerNote;
       return StructuredResponse(
@@ -338,8 +338,14 @@ class GetSceneTool extends GlintTool {
         data: {'mode': 'device', 'state': 'device', 'nativeRead': false},
       );
     }
-    final scene = await reader.readFresh();
-    final surface = reader.lastSurfaceName;
+    final scene = reader is RunnerNativeReader ? await reader.readFresh() : await reader!.readSnapshot();
+    final surface = reader is RunnerNativeReader ? reader.lastSurfaceName : null;
+    final problem = switch (reader) {
+      RunnerNativeReader() => reader.lastReadProblem,
+      OcrNativeReader() => reader.lastReadProblem,
+      _ => null,
+    };
+    final ocr = reader is OcrNativeReader;
     final listed = scene.root.children.isNotEmpty;
     final wholeScreen = surface == null ||
         surface == 'the home screen' ||
@@ -348,14 +354,15 @@ class GetSceneTool extends GlintTool {
     final read = listed && !wholeScreen ? classifySurface(scene, owner: surface) : null;
     return StructuredResponse(
       summary: [
-        '--- device mode: ${surface ?? 'nothing readable'} ---',
+        '--- device mode: ${surface ?? (ocr && listed ? 'text read off the screen' : 'nothing readable')} ---',
         if (listed) NativeSceneReader.renderAsText(scene).trimRight(),
       ].join('\n'),
-      warnings: [if (reader.lastReadProblem != null) reader.lastReadProblem!],
+      warnings: [if (problem != null) problem],
       nextSteps: [
         if (listed) 'tap an element above by its text or glintId (tap text:"OK"); x,y also works, in screenshot pixels',
         if (!listed) '`device op:screenshot inline:true` to see the screen, then tap with x,y in screenshot pixels',
-        if (!listed && reader.lastReadProblem != null) 'attach mode:"device" again to restart the runner',
+        if (listed && ocr) 'these are the text lines read off the screen; a button is the line with its label',
+        if (!listed && !ocr && problem != null) 'attach mode:"device" again to restart the runner',
       ],
       data: {
         'mode': 'device',

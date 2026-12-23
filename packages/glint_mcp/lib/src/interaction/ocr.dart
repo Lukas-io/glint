@@ -19,10 +19,13 @@ class OcrError implements Exception {
   String toString() => 'OcrError: $message${detail == null ? '' : ' ($detail)'}';
 }
 
+/// Vision compiles its model on the first run, which takes a minute on a busy Mac and is lost if cut short.
+const Duration _firstRunTimeout = Duration(minutes: 3);
+
 /// Text on [image] read with macOS Vision, through a small helper compiled from [kOcrSource] on first use and cached by source hash.
 Future<List<OcrLine>> readText(String image) async {
   final helper = await _helper();
-  final r = await runBounded(helper, [image], timeout: const Duration(seconds: 15), phase: 'OCR of the screenshot');
+  final r = await runBounded(helper, [image], timeout: _firstRunTimeout, phase: 'OCR of the screenshot');
   if (r.exitCode != 0) throw OcrError('the OCR helper failed', '${r.stderr}'.trim());
   return [
     for (final m in (jsonDecode('${r.stdout}') as List).cast<Map<String, Object?>>())
