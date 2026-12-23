@@ -4,6 +4,7 @@ import 'package:dart_mcp/server.dart';
 
 import '../state/session.dart';
 import '../storage/captures_db.dart';
+import '../storage/database.dart';
 import '../storage/plaintext_index.dart';
 import 'error_kind.dart';
 import 'result.dart';
@@ -78,6 +79,7 @@ FutureOr<CallToolResult> bodiesPurge(CallToolRequest request) async {
 
     final (:purged, :textPurged, :sessions) = dao.purgeBodies(sessionId: sessionId, olderThanMs: olderThanMs);
     sessions.forEach(PlaintextIndex.instance.forget);
+    final deletedBackups = CapturesDatabase.instance.deleteBackups();
     final elsewhere = sessions.isEmpty ? const <int>{} : dao.sessionsCapturedElsewhere();
     final capturing = [
       for (final sid in sessions)
@@ -91,6 +93,7 @@ FutureOr<CallToolResult> bodiesPurge(CallToolRequest request) async {
       'purgedBodies': purged,
       'purgedBytes': totalBytes,
       'purgedTextOnly': textPurged,
+      'deletedBackups': deletedBackups,
       'sessionId': sessionId,
       'olderThanMs': olderThanMs,
       if (sessions.isNotEmpty) 'purgedSessions': sessions.toList()..sort(),

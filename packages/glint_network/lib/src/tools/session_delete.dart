@@ -5,6 +5,7 @@ import 'package:dart_mcp/server.dart';
 import '../config/capabilities.dart';
 import '../state/session.dart';
 import '../storage/captures_db.dart';
+import '../storage/database.dart';
 import '../storage/plaintext_index.dart';
 import 'error_kind.dart';
 import 'result.dart';
@@ -116,6 +117,7 @@ FutureOr<CallToolResult> sessionDelete(CallToolRequest request) async {
   }
   final deleted = dao.deleteSession(id);
   PlaintextIndex.instance.forget(id);
+  CapturesDatabase.instance.deleteBackups();
 
   return jsonResult({
     'summary': 'Deleted session $id (${appName ?? "unnamed"}) — '

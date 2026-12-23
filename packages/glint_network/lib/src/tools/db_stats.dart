@@ -5,6 +5,7 @@ import 'package:dart_mcp/server.dart';
 import '../config/capabilities.dart';
 import '../alerts/alert_rules.dart';
 import '../config/db_cap_config.dart';
+import '../storage/body_store.dart';
 import '../storage/captures_db.dart';
 import '../storage/database.dart';
 import '../storage/db_cap.dart';
@@ -72,13 +73,14 @@ FutureOr<CallToolResult> dbStats(CallToolRequest request) async {
       nextSteps.add('No action needed — DB is healthy.');
     }
 
-    final lastEviction = DbCapManager.instance.lastEviction;
+    final lastEviction = CapturesDao().lastEviction() ?? DbCapManager.instance.lastEviction;
     final ephemeral = CapturesDatabase.instance.isEphemeral;
     return jsonResult({
       'summary': ephemeral ? '$summary (NO-PERSIST: in-memory only)' : summary,
       'path': CapturesDatabase.instance.path,
       'ephemeral': ephemeral,
       ...stats,
+      'bodyStorage': {...?(stats['bodyStorage'] as Map<String, Object?>?), 'sharing': BodyStore.instance.status},
       'sizeCap': {
         'enabled': capBytes != null,
         if (capBytes != null) 'maxBytes': capBytes,

@@ -1,6 +1,6 @@
 /// Captures-DB schema version. Bump this AND add a migration block in the
 /// `_migrationFor` switch in `database.dart` whenever a table here changes.
-const int currentVersion = 14;
+const int currentVersion = 15;
 
 const List<String> initialSchema = [
   '''
@@ -49,6 +49,7 @@ const List<String> initialSchema = [
     which      TEXT NOT NULL,
     bytes      BLOB,
     size       INTEGER,
+    blob_id    INTEGER,
     PRIMARY KEY (session_id, vm_id, which),
     FOREIGN KEY (session_id, vm_id)
       REFERENCES http_requests(session_id, vm_id) ON DELETE CASCADE
@@ -237,6 +238,7 @@ const List<String> initialSchema = [
   ''',
   'CREATE INDEX idx_tool_events_corr ON tool_events(correlation_id, ts_ms)',
   'CREATE INDEX idx_tool_events_tool ON tool_events(tool, ts_ms)',
+  ...migrationV14toV15Objects,
 ];
 
 /// SQL statements to apply when upgrading from v1 → v2.
@@ -493,4 +495,63 @@ const List<String> migrationV13toV14 = [
   'CREATE INDEX IF NOT EXISTS idx_ws_messages_conn ON websocket_messages(session_id, conn_key, ts_us)',
   'CREATE UNIQUE INDEX IF NOT EXISTS idx_ws_messages_dedup ON websocket_messages(session_id, dedup_key) '
       'WHERE dedup_key IS NOT NULL',
+];
+
+/// v15: each distinct body stored once, indexed once; triggers drop a blob with its last reference so cascades and older processes clean up too.
+const List<String> migrationV14toV15 = [
+  'ALTER TABLE http_bodies ADD COLUMN blob_id INTEGER',
+  ...migrationV14toV15Objects,
+];
+
+/// The v15 objects a new database creates as well.
+const List<String> migrationV14toV15Objects = [
+  '''
+  CREATE TABLE IF NOT EXISTS body_blobs (
+    id         INTEGER PRIMARY KEY,
+    hash       BLOB NOT NULL UNIQUE,
+    size       INTEGER NOT NULL,
+    searchable INTEGER NOT NULL DEFAULT 0,
+    bytes      BLOB NOT NULL
+  )
+  ''',
+  'CREATE INDEX IF NOT EXISTS idx_bodies_blob ON http_bodies(blob_id) WHERE blob_id IS NOT NULL',
+  'CREATE VIEW IF NOT EXISTS body_text AS SELECT id, CAST(bytes AS TEXT) AS content FROM body_blobs WHERE searchable=1',
+  '''
+  CREATE VIRTUAL TABLE IF NOT EXISTS body_search USING fts5(
+    content, content='body_text', content_rowid='id', tokenize='unicode61'
+  )
+  ''',
+  '''
+  CREATE TRIGGER IF NOT EXISTS body_blobs_index AFTER INSERT ON body_blobs WHEN new.searchable=1 BEGIN
+    INSERT INTO body_search(rowid, content) VALUES (new.id, CAST(new.bytes AS TEXT));
+  END
+  ''',
+  '''
+  CREATE TRIGGER IF NOT EXISTS body_blobs_reindex AFTER UPDATE OF searchable ON body_blobs
+  WHEN new.searchable=1 AND old.searchable=0 BEGIN
+    INSERT INTO body_search(rowid, content) VALUES (new.id, CAST(new.bytes AS TEXT));
+  END
+  ''',
+  '''
+  CREATE TRIGGER IF NOT EXISTS body_blobs_unindex AFTER DELETE ON body_blobs WHEN old.searchable=1 BEGIN
+    INSERT INTO body_search(body_search, rowid, content) VALUES ('delete', old.id, CAST(old.bytes AS TEXT));
+  END
+  ''',
+  '''
+  CREATE TRIGGER IF NOT EXISTS http_bodies_release AFTER DELETE ON http_bodies WHEN old.blob_id IS NOT NULL BEGIN
+    DELETE FROM body_blobs WHERE id=old.blob_id AND NOT EXISTS (SELECT 1 FROM http_bodies WHERE blob_id=old.blob_id);
+  END
+  ''',
+  '''
+  CREATE TRIGGER IF NOT EXISTS http_bodies_repoint AFTER UPDATE OF blob_id ON http_bodies
+  WHEN old.blob_id IS NOT NULL AND old.blob_id IS NOT new.blob_id BEGIN
+    DELETE FROM body_blobs WHERE id=old.blob_id AND NOT EXISTS (SELECT 1 FROM http_bodies WHERE blob_id=old.blob_id);
+  END
+  ''',
+  '''
+  CREATE TABLE IF NOT EXISTS server_processes (
+    pid        INTEGER PRIMARY KEY,
+    started_at INTEGER NOT NULL
+  )
+  ''',
 ];

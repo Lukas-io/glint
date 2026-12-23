@@ -4,6 +4,7 @@ Versions follow semver; before 1.0 a minor bump may break things.
 
 ## [Unreleased]
 
+- Changes storage to keep each distinct body once, so the cap holds far more history. (#340)
 - Adds `bodyStatus` values `evicted` and `purged`, with a reason and next step. (#340)
 - Adds `search-index` as a body source when only the indexed text is left. (#340)
 - Fixes `bodies_purge` leaving body text searchable after the body was already gone. (#340)

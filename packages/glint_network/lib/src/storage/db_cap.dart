@@ -1,4 +1,5 @@
 import 'dart:io' as io;
+import 'dart:math' as math;
 
 import 'package:sqlite3/sqlite3.dart' as sql;
 
@@ -58,10 +59,6 @@ class DbCapManager {
   /// when this is false.
   bool get isEnabled => DbCapConfig.enabled;
 
-  /// Roughly the bytes a single `log_records` row costs on disk — used only to
-  /// translate a byte target into a row count for log eviction.
-  static const int _bytesPerLogRow = 200;
-
   /// True once we have warned that the DB is over cap but nothing is evictable
   /// (all remaining data belongs to attached sessions). Reset after any real
   /// eviction, so the warning fires on transition, not on every sweep.
@@ -119,7 +116,7 @@ class DbCapManager {
     final droppedAnything = evicted.bodies > 0 || evicted.logs > 0 || sessionsDropped > 0;
     if (!droppedAnything) {
       if (vacuumError != null) {
-        lastEviction = {...?lastEviction, ...result.toJson()};
+        _record({...?lastEviction, ...result.toJson()});
         return result;
       }
       // Over cap, but everything left belongs to an attached session — we never
@@ -137,7 +134,7 @@ class DbCapManager {
     }
 
     _warnedNothingEvictable = false;
-    lastEviction = result.toJson();
+    _record(result.toJson());
     io.stderr.writeln(
       'glint_network: DB over cap (${_mb(originalSize)}MB > ${_mb(cap)}MB) '
       '— evicted ${result.bodiesDropped} bodies, ${result.logsDropped} logs, '
@@ -146,20 +143,37 @@ class DbCapManager {
     return result;
   }
 
-  /// Evicts oldest bodies, then oldest logs; sized from the pages in use so free pages are not evicted for twice.
+  /// Trims whichever of bodies and logs is larger until enough is freed; sized from the pages in use so free pages are not evicted for twice.
   ({int bodies, int logs, Set<int> sessions}) _evictRows(int cap, int target, Set<int> protected) {
-    final used = _dao.dbUsedBytes();
-    if (used <= cap) return (bodies: 0, logs: 0, sessions: const <int>{});
-    final need = used - target;
-    final bodies = _dao.evictOldestBodies(targetBytes: need, protectedSessionIds: protected);
+    _dao.collectOrphanBlobs();
+    var bodies = 0;
     var logs = 0;
-    if (bodies.bytesFreed < need) {
-      logs = _dao.evictOldestLogs(
-        maxRows: ((need - bodies.bytesFreed) / _bytesPerLogRow).ceil(),
-        protectedSessionIds: protected,
-      );
+    final sessions = <int>{};
+    final used = _dao.dbUsedBytes();
+    if (used <= cap) return (bodies: bodies, logs: logs, sessions: sessions);
+    var need = used - target;
+    var bodyBytes = _dao.evictableBodyBytes(protectedSessionIds: protected);
+    var (bytes: logBytes, rows: logRows) = _dao.evictableLogSize(protectedSessionIds: protected);
+    while (need > 0 && (bodyBytes > 0 || logBytes > 0)) {
+      final share = math.min(need, math.max((bodyBytes - logBytes).abs(), (need + 1) ~/ 2));
+      var freed = 0;
+      if (bodyBytes >= logBytes) {
+        final evicted = _dao.evictOldestBodies(targetBytes: share, protectedSessionIds: protected);
+        freed = evicted.bytesFreed;
+        bodies += evicted.dropped;
+        sessions.addAll(evicted.sessions);
+        bodyBytes = freed == 0 ? 0 : math.max(0, bodyBytes - freed);
+      } else {
+        final average = math.max(1, logBytes ~/ math.max(1, logRows));
+        final dropped = _dao.evictOldestLogs(maxRows: (share / average).ceil(), protectedSessionIds: protected);
+        freed = math.min(logBytes, dropped * average);
+        logs += dropped;
+        logRows -= dropped;
+        logBytes = dropped == 0 || logRows <= 0 ? 0 : math.max(1, logBytes - freed);
+      }
+      need -= freed;
     }
-    return (bodies: bodies.dropped, logs: logs, sessions: bodies.sessions);
+    return (bodies: bodies, logs: logs, sessions: sessions);
   }
 
   /// Drops whole oldest sessions, estimated from the average size so one VACUUM covers them all.
@@ -174,6 +188,15 @@ class DbCapManager {
       for (final id in evictable.take(toDrop))
         if (_dao.deleteSession(id)) id,
     ];
+  }
+
+  void _record(Map<String, Object?> eviction) {
+    lastEviction = eviction;
+    try {
+      _dao.saveLastEviction(eviction);
+    } on sql.SqliteException catch (e) {
+      io.stderr.writeln('glint_network: could not save the eviction record: ${e.message}');
+    }
   }
 
   String? _tryVacuum() {

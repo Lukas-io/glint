@@ -67,6 +67,8 @@ class CapturesDatabase {
           db.close();
           rethrow;
         }
+        db.execute('INSERT OR REPLACE INTO server_processes(pid, started_at) VALUES (?,?)',
+            [pid, DateTime.now().millisecondsSinceEpoch]);
 
         if (dataDir == null && dir != candidates.first) {
           stderr.writeln(
@@ -94,6 +96,24 @@ class CapturesDatabase {
 
   static final RegExp _backupName = RegExp(r'^captures\.db\.pre-v\d+\.bak$');
 
+  /// Upgrades from this version only add objects; the body conversion takes its own backup later, off the startup path.
+  static const _additiveOnlyFrom = 14;
+
+  /// Deletes every captured-body backup so purged text does not survive in one, and tells a backup in progress to discard itself.
+  int deleteBackups() {
+    if (isEphemeral) return 0;
+    _db.execute("INSERT INTO _meta(key, value) VALUES ('purge_epoch', '1') "
+        'ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1');
+    var deleted = 0;
+    for (final f in File(path).parent.listSync()) {
+      if (f is File && p.basename(f.path).startsWith(RegExp(r'captures\.db\.pre-v\d+\.bak'))) {
+        f.deleteSync();
+        deleted++;
+      }
+    }
+    return deleted;
+  }
+
   static int _storedVersion(sql.Database db) {
     try {
       final row = db.select("SELECT value FROM _meta WHERE key='schema_version'");
@@ -108,7 +128,7 @@ class CapturesDatabase {
     final off = networkEnv['GLINT_NETWORK_NO_MIGRATION_BACKUP']?.trim().toLowerCase();
     if (off == 'true' || off == '1' || off == 'yes' || off == 'on') return;
     final version = _storedVersion(db);
-    if (version == 0 || version >= currentVersion) return;
+    if (version == 0 || version >= _additiveOnlyFrom) return;
     final target = p.join(dir, 'captures.db.pre-v$version.bak');
     if (File(target).existsSync()) return;
     final partial = '$target.partial-$pid';
@@ -201,7 +221,11 @@ class CapturesDatabase {
         final next = version == 0 ? currentVersion : version + 1;
         final stmts = version == 0 ? initialSchema : _migrationFor(version, next);
         for (final stmt in stmts) {
-          db.execute(stmt);
+          try {
+            db.execute(stmt);
+          } on sql.SqliteException catch (e) {
+            if (!e.message.startsWith('duplicate column name')) rethrow;
+          }
         }
         db.execute(
           "INSERT OR REPLACE INTO _meta(key,value) VALUES ('schema_version','$next')",
@@ -230,11 +254,13 @@ class CapturesDatabase {
     if (from == 11 && to == 12) return migrationV11toV12;
     if (from == 12 && to == 13) return migrationV12toV13;
     if (from == 13 && to == 14) return migrationV13toV14;
+    if (from == 14 && to == 15) return migrationV14toV15;
     throw StateError('No migration defined for $from → $to.');
   }
 
   void close() {
     try {
+      _db.execute('DELETE FROM server_processes WHERE pid=?', [pid]);
       _db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
       _db.execute('PRAGMA optimize');
     } catch (_) {/* best effort */}

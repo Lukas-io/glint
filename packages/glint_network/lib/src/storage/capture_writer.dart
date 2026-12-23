@@ -397,8 +397,10 @@ class CaptureWriter {
       final detail = await (timeout == null ? fetch : fetch.timeout(timeout));
       final hasBody = (detail.requestBody?.isNotEmpty ?? false) || (detail.responseBody?.isNotEmpty ?? false);
       if (hasBody) {
-        _dao.storeBodies(sid, detail);
-        if (searchOn) _indexForSearch(sid, detail, isolateId: isolateId);
+        _dao.transaction(() {
+          final shared = _dao.storeBodies(sid, detail, searchable: searchOn);
+          if (searchOn) _indexForSearch(sid, detail, isolateId: isolateId, skip: shared);
+        });
       } else if (entry.isComplete) {
         _dao.markBodiesFetched(sid, entry.vmId);
       } else {
@@ -495,6 +497,7 @@ class CaptureWriter {
     int sessionId,
     HttpProfileRequest detail, {
     String? isolateId,
+    Set<String> skip = const {},
   }) {
     final url = detail.uri.toString();
     final reqHeaders = detail.request?.hasError == true ? null : detail.request?.headers;
@@ -506,8 +509,8 @@ class CaptureWriter {
       vmId: detail.id,
       isolateId: isolateId,
       url: url,
-      requestText: searchableText(detail.requestBody, reqCt),
-      responseText: searchableText(detail.responseBody, respCt),
+      requestText: skip.contains('request') ? null : searchableText(detail.requestBody, reqCt),
+      responseText: skip.contains('response') ? null : searchableText(detail.responseBody, respCt),
     );
   }
 }
