@@ -10,6 +10,7 @@ import '../util/body_decoder.dart';
 import '../util/scope.dart';
 import 'error_kind.dart';
 import 'result.dart';
+import '../util/mocked.dart';
 
 const _kDefaultBodyTruncate = 4096;
 const _kMaxBodyTruncate = 262144;
@@ -124,7 +125,11 @@ FutureOr<CallToolResult> networkReplay(CallToolRequest request) async {
     }
     buf.write(" '${_shellEscape(url)}'");
 
-    final warnings = <String>[];
+    final warnings = <String>[
+      if (mockMarkerOfRow(row) != null)
+        'This request was mocked by glint and never reached the server as captured; running the curl sends it for real.',
+      if (delayMarkerOfRow(row) != null) 'glint only delayed this request; the response is the server\'s own.',
+    ];
     if (bodyIsBinary) {
       warnings.add(
         'Request body is binary — curl uses `--data-binary @-`; you must pipe the raw bytes in yourself.',

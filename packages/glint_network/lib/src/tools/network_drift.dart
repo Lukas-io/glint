@@ -10,6 +10,7 @@ import '../util/scope.dart';
 import 'error_kind.dart';
 import 'result.dart';
 import 'body_fetch.dart';
+import '../util/mocked.dart';
 
 final networkDriftTool = Tool(
   name: 'network_drift',
@@ -76,6 +77,7 @@ FutureOr<CallToolResult> networkDrift(CallToolRequest request) async {
 
   // Pre-filter to matching JSON rows (no body decode yet), oldest-first.
   final matched = <Map<String, Object?>>[];
+  var mockedSkipped = 0;
   for (final r in rows) {
     final ct = (r['content_type'] as String?)?.toLowerCase() ?? '';
     // Encrypted bodies travel under any content type; the JSON check happens after decryption.
@@ -83,6 +85,10 @@ FutureOr<CallToolResult> networkDrift(CallToolRequest request) async {
     final path = (r['path'] as String?)?.toLowerCase() ?? '';
     if (pathContains != null && !path.contains(pathContains)) continue;
     if (r['vm_id'] == null) continue;
+    if (mockMarkerOfRow(r) != null) {
+      mockedSkipped++;
+      continue;
+    }
     matched.add(r);
   }
   matched.sort((a, b) => ((a['start_us'] as int?) ?? 0).compareTo((b['start_us'] as int?) ?? 0));
@@ -139,6 +145,7 @@ FutureOr<CallToolResult> networkDrift(CallToolRequest request) async {
           },
         };
   final decryptionWarnings = [
+    if (mockedSkipped > 0) '$mockedSkipped mocked response(s) were left out of the comparison.',
     if (decryptionFailed > 0)
       '$decryptionFailed response(s) did not decrypt ($firstFailure); those '
           'that are not plain JSON were left out of the comparison.',

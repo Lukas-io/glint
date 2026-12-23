@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:dart_mcp/server.dart';
 import 'package:path/path.dart' as p;
 
+import '../mock/mock_engine.dart';
 import '../config/capabilities.dart';
 import '../install/self_install.dart';
 import '../state/session.dart';
@@ -299,7 +300,7 @@ FutureOr<CallToolResult> networkStatus(
   // 0.7.3: session continuation. When nothing is currently attached, look
   // at the last-session.json record from a prior MCP-host run and surface
   // it as a `continuation` block so the agent can offer "you were on
-  // eats_mobile 47 min ago — reattach?" — zero user friction across
+  // shop_app 47 min ago — reattach?" — zero user friction across
   // Claude Code reloads / machine reboots.
   if (registry.attachedCount == 0) {
     final cont = SessionContinuation.read();
@@ -312,6 +313,9 @@ FutureOr<CallToolResult> networkStatus(
   if (legacyNotice != null) {
     out['warnings'] = [legacyNotice, ...?(out['warnings'] as List?)?.cast<String>()];
   }
+
+  final mocks = await MockEngine.instance.statusOf(registry.attached.values);
+  if (mocks.isNotEmpty) out['mocks'] = mocks;
 
   out['nextSteps'] = _suggestNextSteps(registry, session, out);
 

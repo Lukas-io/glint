@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io' as io;
 
 import 'state/session.dart';
+import 'tools/error_kind.dart';
 import 'tools/network_attach.dart' show appSessionIdentity, performAttach;
 import 'vm/dtd_probe.dart';
 import 'util/network_env.dart';
@@ -11,15 +12,15 @@ import 'util/network_env.dart';
 ///
 /// **Mandatory allowlist:** every constructor call must pass a non-empty
 /// [allowedAppPatterns] list. Each pattern is a case-insensitive
-/// substring matched against the DTD app name (e.g. "eats_mobile"
-/// matches "Flutter - iPhone 17 - Package: eats_mobile"). The CLI
+/// substring matched against the DTD app name (e.g. "shop_app"
+/// matches "Flutter - iPhone 17 - Package: shop_app"). The CLI
 /// surface (`--auto-attach=app1,app2`) has no boolean form — you can't
 /// enable auto-attach without saying which apps it's allowed to grab.
 ///
 /// **Optional denylist** ([deniedAppPatterns]) lets you exclude specific
 /// devices that would otherwise match the allowlist — useful when the
 /// allowlist is a broad package name but you want to skip a particular
-/// device (`--auto-attach=eats_mobile --auto-attach-deny="Pixel 7"`).
+/// device (`--auto-attach=shop_app --auto-attach-deny="Pixel 7"`).
 /// Same case-insensitive substring matching as the allowlist. Deny wins
 /// when both match.
 ///
@@ -259,6 +260,7 @@ class AutoAttacher {
           defaultDtdUri: defaultDtdUri,
         );
         if (result['error'] != null) {
+          if (result['errorKind'] == ErrorKind.timeout.wire && result['retryable'] == true) _seenUris.remove(uri);
           io.stderr.writeln(
             'glint_network: auto-attach skipped $uri — '
             '${result['error']}',

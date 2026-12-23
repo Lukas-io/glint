@@ -10,7 +10,7 @@ The index below is by **use case** ("I want to do X — which tool?"). Some tool
 
 > **Multi-isolate within one app (0.6.0):** captures HTTP/socket/log traffic from EVERY isolate in the attached app (was: only the first). Per-row `isolate_id` tagging via schema v4. The 11 read tools that take `sessionId:` also accept an optional **`isolateId:`** filter (omit to merge every isolate — single-isolate UX preserved). `network_status.attached[].isolates` lists what's being captured. Newly-spawned isolates get picked up automatically on a ~20s re-scan.
 
-> **Cross-app correlate (0.6.0):** the new `network_correlate` tool finds matching requests across 2+ attached sessions by a shared substring (webhook id, correlation token, URL fragment). Requires explicit `sessionIds:[int]` — cross-session aggregation is intentional. Use case: eats_mobile sends a webhook, eats_driver receives it; this returns both halves paired by smallest time delta.
+> **Cross-app correlate (0.6.0):** the new `network_correlate` tool finds matching requests across 2+ attached sessions by a shared substring (webhook id, correlation token, URL fragment). Requires explicit `sessionIds:[int]` — cross-session aggregation is intentional. Use case: shop_app sends a webhook, shop_driver receives it; this returns both halves paired by smallest time delta.
 
 ---
 
@@ -81,6 +81,10 @@ The index below is by **use case** ("I want to do X — which tool?"). Some tool
 - [`ws_list`](tools/websockets/ws_list.md): connections with url, state, close code and reason, message counts and bytes. Read from dart:io's timeline, nothing added to the app.
 - [`ws_get`](tools/websockets/ws_get.md): one connection's message timeline (direction, type, size; no contents).
 
+### [Making an endpoint fail or answer](tools/mocking/)
+- [`network_mock`](tools/mocking/network_mock.md): fail, delay or answer one exact endpoint of the running debug app.
+- [`network_unmock`](tools/mocking/network_unmock.md): list the rules, remove one or all.
+
 ### [Power user / ad-hoc queries](tools/power/)
 - [`network_query`](tools/power/network_query.md) — read-only SQL escape hatch (BLOB-safe, cell-capped, 500-row cap).
 - [`network_correlate`](tools/power/network_correlate.md) — find matching requests across 2+ sessions (webhook originator + receiver pattern). Requires explicit `sessionIds:[int]`.
@@ -126,6 +130,7 @@ For `--capabilities` / `--disable` startup flags — the tools each capability g
 | `sockets` | `socket_list`, `socket_get`, `socket_clear` |
 | `websockets` | `ws_list`, `ws_get` |
 | `logs` | `logs_tail`, `logs_clear` |
+| `mock` | `network_mock`, `network_unmock` |
 | `http` or `logs` | `correlate_at` |
 | `alerts` | `alerts_drain`, `alerts_peek`, `alerts_config`, `alerts_clear`, `alert_patterns` |
 | `search` | `network_search`, `network_correlate` |

@@ -3,6 +3,7 @@ import 'dart:io' as io;
 
 import 'package:args/args.dart';
 import 'package:glint_core/glint_core.dart' show ProcessRegistry, watchParentDeath;
+import 'package:glint_network/src/storage/body_store.dart';
 import 'package:glint_network/src/auto_attach.dart';
 import 'package:glint_network/src/config/auto_attach_config.dart';
 import 'package:glint_network/src/config/capabilities.dart';
@@ -11,6 +12,7 @@ import 'package:glint_network/src/install/self_install.dart';
 import 'package:glint_network/src/install/sqlite_handoff.dart';
 import 'package:glint_network/src/install/setup.dart';
 import 'package:glint_network/src/install/update.dart';
+import 'package:glint_network/src/mock/mock_engine.dart';
 import 'package:glint_network/src/server.dart';
 import 'package:glint_network/src/session_migrator.dart';
 import 'package:glint_network/src/alerts/alert_retention.dart';
@@ -28,6 +30,7 @@ import 'package:glint_network/src/update/update_check.dart';
 import 'package:glint_network/src/version.dart';
 import 'package:glint_network/src/vm/dtd_discovery.dart';
 import 'package:path/path.dart' as p;
+import 'package:sqlite3/sqlite3.dart' as sql;
 import 'package:glint_network/src/util/network_env.dart';
 import 'package:glint_network/src/util/legacy_install.dart';
 
@@ -131,7 +134,7 @@ Future<void> _runMain(List<String> args) async {
       'capabilities',
       help: 'Comma-separated allowlist of categories to enable. Options: '
           'http, sockets, websockets, logs, alerts, search, sessions, sql, '
-          'admin. '
+          'admin, mock. '
           'Lifecycle (status/attach/detach) is always on. Falls back to '
           'GLINT_NETWORK_CAPABILITIES. Mutually exclusive with --disable.',
     )
@@ -146,7 +149,7 @@ Future<void> _runMain(List<String> args) async {
           'comma-separated allowlist of case-insensitive substring '
           'patterns matched against the app name from DTD; only matching '
           'apps are auto-attached. Example: '
-          '--auto-attach=eats_mobile,eats_driver. There is NO bool '
+          '--auto-attach=shop_app,shop_driver. There is NO bool '
           'form — to enable auto-attach you MUST specify which apps. '
           'Absent or empty value disables. Apps already running at '
           'startup that match the allowlist ARE auto-attached on the '
@@ -166,7 +169,7 @@ Future<void> _runMain(List<String> args) async {
           '--auto-attach. Useful for excluding specific devices like '
           'physical hardware or emulators when the allowlist would '
           'otherwise grab them. Example: '
-          '--auto-attach=eats_mobile --auto-attach-deny="Pixel 7,Android emulator". '
+          '--auto-attach=shop_app --auto-attach-deny="Pixel 7,Android emulator". '
           'Env-var fallback: GLINT_NETWORK_AUTO_ATTACH_DENY=pat1,pat2.',
     )
     ..addFlag('help', abbr: 'h', negatable: false);
@@ -253,6 +256,12 @@ Future<void> _runMain(List<String> args) async {
     // sqlite3 native errors throw their own types; corrupt DB throws on
     // first PRAGMA. Whatever the source, surface a clean error + exit
     // code 70 (EX_SOFTWARE) instead of crashing with a raw Dart stack.
+    if (e is sql.SqliteException && CapturesDatabase.isBusy(e)) {
+      io.stderr
+          .writeln('glint_network: captures.db is busy in another process; start again in a minute. (${e.message})');
+      io.exitCode = 75; // EX_TEMPFAIL
+      return;
+    }
     io.stderr.writeln(
       'glint_network: database open failed ($e). The DB may be '
       'corrupted or running a migration this binary version doesn\'t '
@@ -383,6 +392,7 @@ Future<void> _runMain(List<String> args) async {
   // first sweep + hourly, independent of attach.
   if (!noPersist) {
     AlertRetention().start();
+    BodyStore.instance.start();
   }
 }
 
@@ -407,14 +417,21 @@ Future<void> _runMain(List<String> args) async {
 void _installLifecycleGuard(FlutterNetworkMcpServer server) {
   var exiting = false;
   void shutdown(String reason) {
-    if (exiting) io.exit(0);
+    if (exiting) return;
     exiting = true;
     io.stderr.writeln('glint_network: $reason — shutting down.');
-    try {
-      CapturesDatabase.instance.close();
-    } catch (_) {/* already closed or never opened */}
     Timer(const Duration(seconds: 8), () => io.exit(0));
-    ProcessRegistry.instance.stopAll().whenComplete(() => io.exit(0));
+    final released = MockEngine.instance.releaseAll().then((all) {
+      for (final m in all.nonNulls) {
+        if (m.failure != null) io.stderr.writeln('glint_network: ${m.count} mock(s) not removed: ${m.failure}');
+      }
+    });
+    Future.wait([released, ProcessRegistry.instance.stopAll()]).whenComplete(() {
+      try {
+        CapturesDatabase.instance.close();
+      } catch (_) {/* already closed or never opened */}
+      io.exit(0);
+    });
   }
 
   watchParentDeath(() => shutdown('the process that started glint_network exited'));
