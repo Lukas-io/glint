@@ -22,7 +22,7 @@ when_to_use: When structured tools can't express the question — joins across t
 
 Trims whitespace and trailing semicolons. Rejects a statement that does not start with `SELECT` or `WITH ` (case-insensitive). Rejects any remaining `;`, even one inside a string literal. Wraps your statement in `SELECT * FROM (...) LIMIT 500` so the row cap applies regardless of your own LIMIT. BLOB cells return `{type:"blob", size:N}` to avoid dumping bytes. String cells over 2048 characters return `{value, truncated:true, totalLength}` with the first 2048 characters. Every string cell is masked before it is returned: a JSON header map (under any column name) has the values of redacted headers replaced with `<redacted>`, and bearer tokens, JWTs, long hex keys and `password=`-style values are masked in any text.
 
-The query runs against the whole capture DB. Unlike the other read tools it ignores `session_open` and the attached session (the reply says `scope:"all-sessions"`), so filter on `session_id` yourself. It sees only what is on disk: `http_bodies.bytes` holds bodies as captured, and plaintext from `session_configure bodyDecryption` (kept in memory only) is not queryable here.
+The query runs against the whole capture DB. Unlike the other read tools it ignores `session_open` and the attached session (the reply says `scope:"all-sessions"`), so filter on `session_id` yourself. It sees only what is on disk: bodies are as captured, in `http_bodies.bytes` or, when that is null, `body_blobs.bytes`, and plaintext from `session_configure bodyDecryption` (kept in memory only) is not queryable here.
 
 Times: `*_us` columns are microseconds since epoch; `sessions.started_at` / `ended_at`, `timestamp_ms`, `ts_ms`, `last_seen_ms` and `added_at` are milliseconds.
 
@@ -34,8 +34,11 @@ session_attachments(session_id, pid, attached_at)
 http_requests(session_id, vm_id, isolate_id, method, url, host, path, status_code, reason_phrase,
               start_us, end_us, duration_us, request_size, response_size, content_type,
               request_headers_json, response_headers_json, redirects_json, has_error,
-              bodies_fetched, body_fetch_attempts)
-http_bodies(session_id, vm_id, which, bytes, size)
+              bodies_fetched, body_fetch_attempts,
+              request_removed, response_removed)
+http_bodies(session_id, vm_id, which, bytes, size, blob_id)  -- bytes is null when blob_id is set
+body_blobs(id, hash, size, searchable, bytes)                -- each distinct body once
+body_search(content)                                         -- FTS5; rowid = body_blobs.id
 socket_events(session_id, vm_id, isolate_id, socket_type, address, port, start_us, end_us,
               last_read_us, last_write_us, read_bytes, write_bytes)
 log_records(id, session_id, isolate_id, timestamp_ms, source, level, logger, message, error,
@@ -52,7 +55,7 @@ http_search(url, content_request, content_response)   -- FTS5; rowid = http_sear
 http_search_map(rowid, session_id, vm_id, isolate_id)
 ```
 
-`http_requests.content_type` is the response Content-Type, else the request's. `http_bodies.which` is `request` or `response`. `http_search` is the full-text index `network_search` reads (without body decryption); `SELECT m.vm_id FROM http_search JOIN http_search_map m ON m.rowid = http_search.rowid WHERE http_search MATCH 'token AND other' AND m.session_id = 14` gives you FTS5 operators that `network_search` does not expose.
+`http_requests.content_type` is the response Content-Type, else the request's. `http_bodies.which` is `request` or `response`. To read any body: `SELECT COALESCE(h.bytes, b.bytes) FROM http_bodies h LEFT JOIN body_blobs b ON b.id = h.blob_id`. `network_search` reads `http_search` (URLs and unshared text) and `body_search` (shared bodies) without body decryption; `SELECT m.vm_id FROM http_search JOIN http_search_map m ON m.rowid = http_search.rowid WHERE http_search MATCH 'token AND other' AND m.session_id = 14` gives you FTS5 operators that `network_search` does not expose.
 
 **Size sentinels.** `http_requests.request_size` / `response_size` come straight
 from the VM profiler's `contentLength`: `>= 0` is a real byte count (`0` = the
@@ -63,7 +66,7 @@ So `WHERE response_size = 0` finds genuinely-empty responses, while
 after the body is read. The structured tools render `-1` as a `false` flag
 instead of a misleading negative number (`sizeKnown` in `network_get`,
 `requestSizeKnown` / `responseSizeKnown` in `network_list`), and `network_get`
-pairs it with `bodyStatus` (`stored` / `empty` / `pending` / `unavailable`) so a
+pairs it with `bodyStatus` (`stored` / `empty` / `pending` / `evicted` / `purged` / `unavailable`) so a
 chunked-but-present body is never confused with an empty one.
 
 ## Args

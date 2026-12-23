@@ -199,6 +199,7 @@ CallToolResult _grep({
   final truncated = totalMatches > matches.length;
   return jsonResult({
     'source': source,
+    if (source == searchIndexSource) 'warnings': const [searchIndexWarning],
     ...decryption,
     'scope': scope.toBlock(),
     'sessionId': scope.sessionId,
@@ -272,6 +273,7 @@ CallToolResult _jsonPath({
   final truncated = totalHits > shown.length;
   return jsonResult({
     'source': source,
+    if (source == searchIndexSource) 'warnings': const [searchIndexWarning],
     ...decryption,
     'scope': scope.toBlock(),
     'sessionId': scope.sessionId,

@@ -254,6 +254,9 @@ class SessionRegistry {
   SessionRegistry._();
   static final SessionRegistry instance = SessionRegistry._();
 
+  /// Attaches under way, which the database compaction waits out.
+  int attaching = 0;
+
   /// Shared across all attached sessions (one DTD knows about N apps). Same
   /// instance as `Session.instance.dtd` — Phase 6 removes the duplicate
   /// accessor on Session.

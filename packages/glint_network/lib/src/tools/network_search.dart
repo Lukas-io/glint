@@ -105,6 +105,7 @@ FutureOr<CallToolResult> networkSearch(CallToolRequest request) async {
         if (stored == null ? null : delayMarkerOfRow(stored) case final delayed?) 'delayed': delayed,
         if (r['snippet'] != null) 'snippet': r['snippet'],
         if (r['rank'] != null) 'rank': r['rank'],
+        if (((r['copies'] as int?) ?? 1) > 1) 'requestsWithSameBody': r['copies'],
       });
     }
 

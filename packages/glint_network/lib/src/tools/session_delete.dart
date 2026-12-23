@@ -5,7 +5,9 @@ import 'package:dart_mcp/server.dart';
 import '../config/capabilities.dart';
 import '../state/session.dart';
 import '../storage/captures_db.dart';
+import '../storage/database.dart';
 import '../storage/plaintext_index.dart';
+import 'bodies_purge.dart' show deleteBackupsHolding, scrubRemovedText;
 import 'error_kind.dart';
 import 'result.dart';
 
@@ -87,11 +89,15 @@ FutureOr<CallToolResult> sessionDelete(CallToolRequest request) async {
   final wsCount = row['websocket_count'] as int? ?? 0;
   final note = row['note'] as String?;
 
+  final backups = CapturesDatabase.instance.backupsHolding(sessionId: id);
+
   if (!confirm) {
     return jsonResult({
       'summary': 'DRY-RUN — would delete session $id (${appName ?? "unnamed"}) and '
-          '$httpCount http, $logCount log(s), $socketCount socket(s)${wsCount > 0 ? ", $wsCount WebSocket(s)" : ""}. Cannot be undone.',
+          '$httpCount http, $logCount log(s), $socketCount socket(s)${wsCount > 0 ? ", $wsCount WebSocket(s)" : ""}. Cannot be undone.'
+          '${backups.isNotEmpty ? ' Also deletes the backup(s) holding it: ${backups.join(', ')}.' : ''}',
       'dryRun': true,
+      'backupsToDelete': backups,
       'sessionId': id,
       if (appName != null) 'appName': appName,
       'startedMs': row['started_at'],
@@ -116,16 +122,21 @@ FutureOr<CallToolResult> sessionDelete(CallToolRequest request) async {
   }
   final deleted = dao.deleteSession(id);
   PlaintextIndex.instance.forget(id);
+  final removal = deleted ? deleteBackupsHolding(backups, sessionId: id) : null;
+  final scrubWarning = deleted ? scrubRemovedText(dao, sessionId: id) : null;
 
   return jsonResult({
     'summary': 'Deleted session $id (${appName ?? "unnamed"}) — '
         '$httpCount http, $logCount log(s), $socketCount socket(s) removed.',
     'deleted': deleted,
+    'deletedBackups': removal?.deleted ?? const <String>[],
     'sessionId': id,
     if (appName != null) 'appName': appName,
     'counts': {'http': httpCount, 'sockets': socketCount, 'logs': logCount},
-    'warnings': const [
+    'warnings': [
       'Disk space is NOT reclaimed yet — run db_vacuum to compact the file.',
+      if (removal?.warning != null) removal!.warning!,
+      if (scrubWarning != null) scrubWarning,
     ],
     'nextSteps': const [
       'db_vacuum — reclaim disk space after the delete',
