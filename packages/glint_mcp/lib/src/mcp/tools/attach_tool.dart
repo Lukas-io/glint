@@ -45,7 +45,7 @@ class AttachTool extends GlintTool {
   Tool get definition => Tool(
         name: 'attach',
         description:
-            'Connect to a running Flutter debug app; call once first. All args optional: with none, glint finds the app, its platform and the exact device it runs on. A `device` that does not host the app is refused. With nothing running it lists earlier launches to start from. The reply carries device and app identity, hardwareButtons, screen and the input setup. Attaching a second app pools it; re-attaching by `app` or `device` switches instantly.',
+            'Connect to a running Flutter debug app; call once first. All args optional: with none, glint finds the app, its platform and the exact device it runs on. A `device` that does not host the app is refused. With nothing running it lists earlier launches to start from. The reply carries device and app identity, hardwareButtons, screen and the input setup. Attaching a second app pools it; re-attaching by `app` or `device` switches instantly. A Flutter attach reports new app errors in every reply and starts watch "auto".',
         inputSchema: ObjectSchema(
           properties: {
             'app': Schema.string(
@@ -847,7 +847,10 @@ class AttachTool extends GlintTool {
     final monitor = 'tail -n0 -F $path';
     return response.copyWith(
       summary: '${response.summary}\nerror watcher on (watch "${WatchRegistry.autoId}")$resumedLine',
-      nextSteps: [...response.nextSteps, 'to be woken while idle, run in the background: $monitor'],
+      nextSteps: [
+        ...response.nextSteps,
+        'Before going idle, start `$monitor` in a monitor that wakes you per line (a plain background shell won\'t). One per session.',
+      ],
       data: {
         ...?response.data,
         'errorsWatch': {'watch': WatchRegistry.autoId, 'eventsFile': path, 'monitor': monitor},

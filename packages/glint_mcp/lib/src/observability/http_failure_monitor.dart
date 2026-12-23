@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:vm_service/vm_service.dart';
 
 import 'app_alert.dart';
+import 'flutter_error_feed.dart';
 
 /// Reads one app's dart:io HTTP profile on a timer and raises an [AppAlert] for each request that failed (4xx, 5xx or a transport error); runs only while something holds it.
 class HttpFailureMonitor {
@@ -214,13 +215,13 @@ class HttpFailureMonitor {
     final end = r.response?.endTime ?? r.endTime;
     final duration = end?.difference(r.startTime).inMilliseconds;
     final url = describeUrl(r.uri);
-    final what = error != null ? 'failed: ${_clip(error, 120)}' : '$status';
+    final what = error != null ? 'failed: ${_clip(maskForReply(error), 120)}' : '$status';
     return AppAlert(AlertKind.http, 'http', '${r.method} $url $what', {
       'method': r.method,
       'url': url,
       if (status != null) 'status': status,
       if (duration != null) 'durationMs': duration,
-      if (error != null) 'error': _clip(error, 200),
+      if (error != null) 'error': _clip(maskForReply(error), 200),
     });
   }
 

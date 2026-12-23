@@ -101,6 +101,16 @@ class WatchRegistry {
 
   bool autoCovers(AppSession app) => _autos.containsKey(app);
 
+  /// Whether [app]'s automatic watcher stopped writing errors at its event limit.
+  bool autoFull(AppSession app) => (_autos[app]?.events ?? 0) >= maxEventsPerWatch;
+
+  /// Turns the automatic watcher back on for [app], with a fresh event limit.
+  void restoreAuto(AppSession app) {
+    _autoOff.remove(_identity(app));
+    if (autoFull(app)) _stopAuto(app);
+    _startAuto(app);
+  }
+
   static String _identity(AppSession app) => '${app.id}|${app.bundleId ?? app.package ?? ''}';
 
   /// Starts the automatic watcher and resumes waiting watches, once attach knows which app [app] is.
@@ -157,6 +167,7 @@ class WatchRegistry {
       }
       auto.events++;
     }
+    final full = alert.group != AlertKind.terminated && auto.events >= maxEventsPerWatch;
     _emit({
       'watch': autoId,
       'kind': 'match',
@@ -166,6 +177,16 @@ class WatchRegistry {
       'device': app.id,
       ...alert.fields,
     });
+    if (full) {
+      _emit({
+        'watch': autoId,
+        'kind': 'ended',
+        'reason': 'eventLimit',
+        'detail': 'stopped after $maxEventsPerWatch events; watch op:add id:"$autoId" starts it again',
+        'app': app.label,
+        'device': app.id,
+      });
+    }
   }
 
   static bool _sameApp(AppSession before, AppSession now) {
@@ -191,6 +212,7 @@ class WatchRegistry {
       ..app = app
       ..parked = false;
     for (final c in watch.conditions) {
+      c.requireSight();
       if (c.spec is LogCondition) c.logSubscription = app.appLogs.onEntry.listen((e) => _onLog(watch, c, e));
       if (c.spec is AlertsCondition) unawaited(_listen(watch, c, app));
     }
@@ -546,7 +568,7 @@ class WatchRegistry {
   }
 
   static String _logLine(AppLogEntry entry) {
-    final first = entry.content.trimLeft().split('\n').first.trimRight();
+    final first = maskForReply(entry.content.trimLeft().split('\n').first.trimRight());
     return first.length > 200 ? '${first.substring(0, 199)}…' : first;
   }
 

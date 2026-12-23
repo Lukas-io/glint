@@ -2,7 +2,7 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
-import 'app_news.dart';
+import '../observability/flutter_error_feed.dart';
 
 /// The watch events of one glint process: an append-only JSON-lines file a shell monitor can tail, plus a recent-events ring for clients that poll.
 class WatchEventLog {

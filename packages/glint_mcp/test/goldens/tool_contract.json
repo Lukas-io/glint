@@ -1088,7 +1088,7 @@
       },
       "id": {
         "type": "string",
-        "description": "op=cancel: watch id from add or list. op=events: only that watch."
+        "description": "op=cancel: watch id from add or list. op=events: only that watch. op=add: \"auto\" turns the automatic watcher back on."
       },
       "all": {
         "type": "boolean",

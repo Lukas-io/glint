@@ -613,7 +613,7 @@ class AppSession {
   }
 
   Future<void> _announceTermination(AppProcessVerdict verdict, DateTime droppedAt) async {
-    if (_terminationAnnounced || _disposed || exitExpected) return;
+    if (_terminationAnnounced || _disposed || droppedOnPurpose) return;
     _terminationAnnounced = true;
     final confirmed = verdict.running == false;
     NativeCrash? crash;
@@ -632,7 +632,7 @@ class AppSession {
             ? (verdict.reason ?? 'the process exited')
             : 'the VM service connection was lost and could not be restored${verdict.reason == null ? '' : ' (${verdict.reason})'}';
     _noteEnd(reason);
-    _raise(AppAlert(AlertKind.terminated, 'terminated', '$label terminated: $reason', {
+    _raise(AppAlert(AlertKind.terminated, 'terminated', '$label terminated: $reason; attach again to resume watching', {
       'reason': reason,
       'confirmed': confirmed,
       if (verdict.exitStatus != null) 'exitStatus': verdict.exitStatus,
