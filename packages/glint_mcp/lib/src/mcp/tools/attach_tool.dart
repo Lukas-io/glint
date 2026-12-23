@@ -1701,6 +1701,7 @@ class AttachTool extends GlintTool {
       }
     }
     onProgress?.call(0, 'running flutter run');
+    session.appFor(deviceId)?.expectExit();
     final watcher = phone ? LocalNetworkPromptWatcher(deviceId) : null;
     try {
       final r = await launcher.launchApp(

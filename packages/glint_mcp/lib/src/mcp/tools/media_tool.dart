@@ -195,6 +195,7 @@ class MediaTool extends GlintTool {
     final args = request.arguments ?? const {};
     final op = args['op'] as String?;
     final phases = PhaseReporter(_progressSink(session, request));
+    if (op == 'permission' || argBool(args, 'relaunch') == true) session.active?.expectExit();
     try {
       return switch (op) {
         'seed' => await _seed(session, args, phases),

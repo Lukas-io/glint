@@ -7,6 +7,7 @@ import '../../interaction.dart';
 import '../../observability.dart';
 import '../../perception.dart' show InspectorReadError, SurfaceReplyLine, appBusyCause, suggestIds;
 import '../../runtime.dart';
+import 'app_news_reply.dart';
 import 'arg_aliases.dart';
 import 'call_diagnostics.dart';
 import 'envelope.dart';
@@ -369,6 +370,10 @@ abstract class GlintTool {
     response = _warnLifecycleChecks(app, response);
     response = _warnSlept(start, response);
     response = _noteHelpers(helpersBefore, response);
+    if (!(CallProgress.current?.abandoned ?? false)) {
+      response = addAppNews(session, target == null ? session.active ?? app : app, response,
+          afterAction: changesDevice(request.arguments ?? const {}));
+    }
     logCall(session, request, response, start,
         app: app, call: call, failure: failure, helpers: await helperFields(start));
     return response.toCallResult();

@@ -11,6 +11,7 @@ import '../../semantic.dart';
 import '../interaction/image_size.dart';
 import '../runtime/flutter_runtime.dart';
 import '../runtime/vm_service_runtime.dart';
+import 'app_news_reply.dart';
 import 'app_session.dart';
 import 'explore/recorder.dart';
 import 'post_action.dart' show ScrollAnchor;
@@ -290,6 +291,7 @@ class GlintSession {
   Future<void> detach({String? deviceId}) async {
     final target = deviceId != null ? _pool[deviceId] : _active;
     if (target == null) return;
+    target.expectExit();
     await _drop(target);
     await ProcessRegistry.instance.stopDevice(target.id);
     DeviceClaims().release(target.id);
@@ -298,6 +300,7 @@ class GlintSession {
 
   Future<void> detachAll() async {
     for (final app in _pool.values.toList()) {
+      app.expectExit();
       await _drop(app);
       await ProcessRegistry.instance.stopDevice(app.id);
       DeviceClaims().release(app.id);
@@ -326,7 +329,27 @@ class GlintSession {
         'process on this device (new VM service $vmUri). Read them before re-attaching next time.';
   }
 
+  final List<AppReport> _carriedNews = [];
+  static const _carriedNewsLimit = 5;
+
+  /// What dropped apps still had to say, handed out once.
+  List<AppReport> takeCarriedNews() {
+    final news = [..._carriedNews];
+    _carriedNews.clear();
+    return news;
+  }
+
+  void _carryNews(AppSession app) {
+    app.errors.flush();
+    final lost = app.isLive || app.exitExpected ? null : 'the VM service connection was lost';
+    final report = takeReport(app, afterAction: false, ended: app.endedReason ?? lost);
+    if (report == null) return;
+    _carriedNews.add(report);
+    if (_carriedNews.length > _carriedNewsLimit) _carriedNews.removeAt(0);
+  }
+
   Future<void> _drop(AppSession app) async {
+    _carryNews(app);
     _pool.remove(app.id);
     watches.appDropped(app);
     _retainLogs(app);

@@ -35,6 +35,8 @@ class FlutterErrorEntry {
 
   String get key => '$summary|${location ?? ''}';
 
+  bool get isImage => library == 'image resource service';
+
   /// `overflow` for a RenderFlex or RenderBox overflow, `uncaught` for an error nothing caught, else `error`.
   AlertKind get kind {
     if (OverflowInfo.parse(summary) != null) return AlertKind.overflow;
@@ -116,6 +118,9 @@ class FlutterErrorFeed {
 
   /// Marks a hot restart: an error seen before it alerts again when it recurs.
   void startRun() => _run++;
+
+  /// How many times the app has hot restarted.
+  int get run => _run;
 
   List<FlutterErrorEntry> get all => _entries.values.toList();
 

@@ -70,6 +70,7 @@ class KillAppTool extends GlintTool {
     final adbPath = pooledDevice is AndroidDevice ? pooledDevice.adbPath : resolveAdbPath(null) ?? 'adb';
 
     final done = <String>[];
+    pooled?.expectExit();
 
     // 1. A glint-launched app stops cleanly via its flutter run process.
     final proc = session.launchedAppFor(deviceId);

@@ -11,6 +11,7 @@ import '../interaction/emulator_control.dart' show EmulatorControl, EmulatorInst
 import '../runtime/app_agent.dart';
 import '../runtime/flutter_runtime.dart';
 import '../runtime/vm_service_runtime.dart';
+import 'app_news.dart';
 import 'capture_ring.dart';
 
 /// Whether an app is read through the Flutter VM tree or the native OS AX tree.
@@ -92,8 +93,18 @@ class AppSession {
   /// Attached for reading only: tools that change the app or its device are refused.
   bool observeOnly = false;
 
-  /// Error feed seq the last full `get_scene` reported up to.
-  int sceneErrorSeq = 0;
+  /// Which errors the agent has already heard of.
+  late final AppNews news = AppNews(errors);
+
+  /// Why the app ended on its own, until it reconnects.
+  String? endedReason;
+
+  DateTime? _exitExpectedUntil;
+
+  bool get exitExpected => _exitExpectedUntil?.isAfter(DateTime.now()) ?? false;
+
+  /// Says glint is about to stop or restart the app, so that does not read as a crash.
+  void expectExit() => _exitExpectedUntil = DateTime.now().add(const Duration(seconds: 90));
 
   /// Set by a reload or restart: the next full `get_scene` checks for blank scrollables once even with no new error.
   bool recheckViewports = false;
@@ -539,6 +550,7 @@ class AppSession {
     final first = await _processVerdict();
     if (_disposed) return;
     if (first.running == false) {
+      _noteEnd(first.reason ?? 'the process exited');
       await _teardownRuntime();
       await _announceTermination(first, droppedAt);
       return;
@@ -560,6 +572,10 @@ class AppSession {
       return;
     }
     await _announceTermination(last, droppedAt);
+  }
+
+  void _noteEnd(String reason) {
+    if (!exitExpected) endedReason = reason;
   }
 
   Future<AppProcessVerdict> _processVerdict() {
@@ -589,6 +605,7 @@ class AppSession {
         : confirmed
             ? (verdict.reason ?? 'the process exited')
             : 'the VM service connection was lost and could not be restored${verdict.reason == null ? '' : ' (${verdict.reason})'}';
+    _noteEnd(reason);
     _raise(AppAlert(AlertKind.terminated, 'terminated', '$label terminated: $reason', {
       'reason': reason,
       'confirmed': confirmed,
@@ -604,6 +621,8 @@ class AppSession {
         await _teardownRuntime();
         await _bind(runtimeFactory);
         reconnectCount++;
+        endedReason = null;
+        news.endTold = false;
         await breakpoints.reconcile();
         _terminationAnnounced = false;
         return true;
