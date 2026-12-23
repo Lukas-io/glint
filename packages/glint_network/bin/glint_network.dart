@@ -412,7 +412,12 @@ void _installLifecycleGuard(FlutterNetworkMcpServer server) {
     exiting = true;
     io.stderr.writeln('glint_network: $reason — shutting down.');
     Timer(const Duration(seconds: 8), () => io.exit(0));
-    Future.wait([MockEngine.instance.releaseAll(), ProcessRegistry.instance.stopAll()]).whenComplete(() {
+    final released = MockEngine.instance.releaseAll().then((all) {
+      for (final m in all.nonNulls) {
+        if (m.failure != null) io.stderr.writeln('glint_network: ${m.count} mock(s) not removed: ${m.failure}');
+      }
+    });
+    Future.wait([released, ProcessRegistry.instance.stopAll()]).whenComplete(() {
       try {
         CapturesDatabase.instance.close();
       } catch (_) {/* already closed or never opened */}

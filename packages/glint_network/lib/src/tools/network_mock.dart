@@ -18,9 +18,12 @@ final networkMockTool = Tool(
       'active, a matching POST, PUT, PATCH, DELETE or OPTIONS from the main isolate over dart:io is answered or '
       'failed inside the app and not sent. NOT covered, so these reach the real server: requests sent before '
       'glint reinstalls the rule after a hot restart; other isolates; native SDKs; a client that sets its own '
-      'findProxy and was made under another HttpOverrides, for up to a few seconds; anything after '
-      'network_unmock, detach or exit; and if glint is lost, reads after 15 seconds and writes after failing '
-      'unsent for ${warpBlockSeconds ~/ 60} more minutes. Use a test account for payments. An app that runs inside HttpOverrides.runZoned gets failures instead of the mock.',
+      'findProxy and is made under another HttpOverrides after the mock is set (glint reports its first write and '
+      'covers it from then on; calling network_mock again covers it sooner); anything after network_unmock, detach '
+      'or exit; and if glint is lost, reads after ${warpLeaseSeconds}s and writes after failing unsent for '
+      '${warpBlockSeconds ~/ 60} more minutes. Use a test account for payments. An app that runs inside '
+      'HttpOverrides.runZoned gets failures instead of the mock. Setting a mock walks the app\'s heap once and can '
+      'freeze it briefly. An endpoint another glint_network server mocks is refused with `mock_conflict`.',
   inputSchema: Schema.object(
     properties: {
       'url': Schema.string(
@@ -181,8 +184,10 @@ FutureOr<CallToolResult> networkMock(CallToolRequest request) async {
     final warnings = [
       if (added.replaced.isNotEmpty) 'Replaced your earlier rule ${added.replaced.join(', ')} on this endpoint.',
       if (rule.url.startsWith('https:'))
-        'Mocked and delayed responses carry no TLS certificate, so an app that checks response.certificate '
-            'will reject them.',
+        'Mocked, delayed and other-method responses on this URL carry no TLS certificate, so an app that checks '
+            'response.certificate will reject them.',
+      if (added.sweepMs > slowSweepMs)
+        'Finding the app\'s existing HttpClients walked its heap; the app may have frozen for about ${added.sweepMs}ms.',
       if (inFlight == null)
         'Could not check for requests already under way; one sent just before this rule may reach the real server.'
       else if (inFlight > 0)

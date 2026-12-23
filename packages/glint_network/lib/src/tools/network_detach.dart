@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:dart_mcp/server.dart';
 
 import '../alerts/anomaly_detector.dart';
+import '../mock/mock_engine.dart';
 import '../state/continuation.dart';
 import '../state/session.dart';
 import '../storage/captures_db.dart';
@@ -135,6 +136,7 @@ FutureOr<CallToolResult> networkDetach(CallToolRequest request) async {
 
   final detached = <Map<String, Object?>>[];
   final stillShared = <int>{};
+  final stuck = <MockRelease>[];
   int totalHttp = 0, totalLogs = 0, totalAlerts = 0;
   final dao = CapturesDao();
   for (final s in targets) {
@@ -170,7 +172,8 @@ FutureOr<CallToolResult> networkDetach(CallToolRequest request) async {
         'alerts': alertCount,
       },
     });
-    await registry.detachOne(s);
+    final mocks = await registry.detachOne(s);
+    if (mocks?.failure != null) stuck.add(mocks!);
   }
 
   for (final s in targets) {
@@ -203,22 +206,32 @@ FutureOr<CallToolResult> networkDetach(CallToolRequest request) async {
           'http, $totalLogs log(s), $totalAlerts alert(s) total. DTD '
           'disconnected.';
 
+  const cleanup = [
+    'Restart the app to clear its mocks at once',
+    'network_attach, then network_unmock: see the rules the app still holds and remove them by id',
+  ];
   return jsonResult({
     'detached': true,
-    'summary': summary,
+    'summary': stuck.isEmpty ? summary : '$summary Its mocks could NOT be removed from the app.',
+    if (stuck.isNotEmpty) ...{
+      'errorKind': ErrorKind.unresponsiveVm.wire,
+      'detail': [for (final m in stuck) 'Session ${m.sessionId}, ${m.count} mock(s): ${m.failure}'].join(' '),
+    },
     'wasAttached': true,
     'detachedSessions': detached,
     'remainingAttached': remaining,
     'captured': {'http': totalHttp, 'logs': totalLogs, 'alerts': totalAlerts},
-    'nextSteps': remaining == 0
-        ? [
-            for (final d in detached) 'session_open id:${d['sessionId']} — view what was captured',
-            'session_list — see all sessions including these',
-            'network_attach — reconnect to capture more (or a different app)',
-          ]
-        : [
-            'network_status — see remaining attached sessions',
-            for (final d in detached) 'session_open id:${d['sessionId']} — view what was captured',
-          ],
+    'nextSteps': stuck.isNotEmpty
+        ? cleanup
+        : remaining == 0
+            ? [
+                for (final d in detached) 'session_open id:${d['sessionId']} — view what was captured',
+                'session_list — see all sessions including these',
+                'network_attach — reconnect to capture more (or a different app)',
+              ]
+            : [
+                'network_status — see remaining attached sessions',
+                for (final d in detached) 'session_open id:${d['sessionId']} — view what was captured',
+              ],
   });
 }

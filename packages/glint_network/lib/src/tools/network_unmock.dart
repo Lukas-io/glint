@@ -10,12 +10,12 @@ import 'result.dart';
 final networkUnmockTool = Tool(
   name: 'network_unmock',
   description: 'List or remove the mocks made by network_mock. With no `id` and no `all` it only lists them with '
-      'their hit counts. `id` removes one, `all:true` removes every mock in the app, after which its requests '
-      'reach the real server again.',
+      'their hit counts. `id` removes one, even another glint_network server\'s. `all:true` removes this server\'s '
+      'mocks and leaves other servers\' in place. Requests of a removed mock reach the real server again.',
   inputSchema: Schema.object(
     properties: {
       'id': Schema.string(description: 'Rule id from network_mock or the list.'),
-      'all': Schema.bool(description: 'Remove every rule.'),
+      'all': Schema.bool(description: 'Remove every rule this server set.'),
       'sessionId': Schema.int(description: 'Attached session. Omit when exactly one is attached.'),
       'appNameContains': Schema.string(description: 'Pick the session by app-name substring instead of sessionId.'),
     },
@@ -66,12 +66,20 @@ FutureOr<CallToolResult> networkUnmock(CallToolRequest request) async {
     }
     final result = await engine.remove(session, all ? null : id);
     final remaining = result.state.rules.length;
+    final theirs = result.removed.where((r) => r['owner'] != engine.owner).length;
+    final left = result.state.rules.where((r) => r['owner'] != engine.owner).map((r) => r['id']).join(', ');
     return jsonResult({
       'scope': scope.toBlock(),
       'summary': result.removed.isEmpty
-          ? 'No mocks were set; the app already talks to the real network.'
+          ? 'Removed nothing. ${remaining == 0 ? 'The app already talks to the real network.' : '$remaining mock(s) still active.'}'
           : 'Removed ${result.removed.length} mock(s). These reach the real server again: '
               '${_endpoints(result.removed)}. ${remaining == 0 ? 'The app\'s own network settings are restored.' : '$remaining still active.'}',
+      if (theirs > 0 || (all && left.isNotEmpty))
+        'warnings': [
+          if (theirs > 0) 'This removed another glint_network server\'s mock; its requests are real now.',
+          if (all && left.isNotEmpty)
+            'Left in place, owned by another glint_network server: $left. Remove by id if you must.',
+        ],
       'removed': views(result.removed),
       'remaining': remaining,
       'nextSteps': const ['Trigger the request in the app again to see the real response'],

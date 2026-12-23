@@ -977,7 +977,7 @@
       },
       "all": {
         "type": "boolean",
-        "description": "Remove every rule."
+        "description": "Remove every rule this server set."
       },
       "sessionId": {
         "type": "integer",

@@ -439,13 +439,14 @@ class SessionRegistry {
   /// no longer contains the session. Does NOT touch DTD — caller decides
   /// whether to disconnect DTD (typically only when [attachedCount] is
   /// now zero).
-  Future<void> detachOne(AttachedSession s) async {
-    await MockEngine.instance.releaseSession(s);
+  Future<MockRelease?> detachOne(AttachedSession s) async {
+    final mocks = await MockEngine.instance.releaseSession(s);
     await s.captureWriter.stop(flush: true);
     await s.logStream.stop();
     await s.nativeLog?.stop();
     await s.vm.disconnect();
     unregister(s.vmServiceUri);
+    return mocks;
   }
 
   /// Detaches every attached session. Does NOT disconnect DTD — caller

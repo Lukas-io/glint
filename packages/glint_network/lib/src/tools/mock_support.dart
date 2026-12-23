@@ -63,6 +63,12 @@ CallToolResult mockFailure(Object error, Scope scope) {
         'Run a debug build (flutter run); profile and release builds cannot be mocked',
         'If this is a debug build, its Dart SDK differs from what glint supports: report_issue with this detail',
       ]),
+    WarpFailure.taken => reply(
+          'Another glint_network server already mocks this method and endpoint (rule ${error.detail}), so nothing changed.',
+          ErrorKind.mockConflict, [
+        'network_unmock id:"${error.detail}": remove its rule (its requests then reach the real server), then retry',
+        'network_unmock: see every rule and who owns it',
+      ]),
     WarpFailure.rejected =>
       reply('The in-app interceptor rejected the call: ${error.detail}', ErrorKind.internal, const [
         'network_unmock: see the rules the app holds now',
