@@ -384,6 +384,7 @@ class GlintSession {
       await mapEnricher.enrich(semantic);
     }
     if (detail != SceneDetail.structural) await inertEnricher.enrich(semantic);
+    _current?.cameraHint.see(semantic.allNodes().map((n) => n.displayLabel));
     return semantic;
   }
 

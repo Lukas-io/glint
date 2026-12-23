@@ -4,6 +4,8 @@ Versions follow semver; before 1.0 a minor bump may break things.
 
 ## [Unreleased]
 
+- Adds a hint to feed a camera when an app on an iOS simulator finds none.
+
 ## [0.7.1] - 2026-11-08
 
 - Shortens the changelog to one row per change.

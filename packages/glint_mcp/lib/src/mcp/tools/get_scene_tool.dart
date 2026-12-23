@@ -391,6 +391,7 @@ class GetSceneTool extends GlintTool {
     final simulatorBundle = session.device is IosSimulator ? app?.bundleId : null;
     final listed = (surface != null || front != null || ocr) && !isSentinel && nativeScene.root.children.isNotEmpty;
     final read = isSentinel ? null : classifySurface(nativeScene, owner: surface);
+    if (read != null) app?.cameraHint.see([if (read.title != null) read.title!, ...read.texts]);
     final sent = capture == null || listed ? null : await session.modelImage(capture.path);
     final starved = (surface?.toLowerCase().contains('camera') ?? false) && await _cameraStarved(session);
     final readProblem = switch (nativeReader) {
