@@ -107,7 +107,14 @@ class WarpClient {
 
   /// Registers the extension when it is missing; nothing in the app changes until a rule is added.
   Future<void> register() async {
-    if (await isRegistered()) return;
+    if (await isRegistered()) {
+      final held = (await call('list')).json['version'];
+      if (held == warpVersion) return;
+      throw WarpException(
+          WarpFailure.installFailed,
+          'The app holds interceptor version $held and this glint needs $warpVersion. '
+          'Hot restart the app, then retry.');
+    }
     final library = await _httpLibrary();
     try {
       await _evaluate(library.id!, warpInstallSource);
@@ -150,9 +157,9 @@ class WarpClient {
   /// Keeps [owner]'s rules alive for another lease.
   Future<WarpState> renew(String owner) => call('renew', {'owner': owner});
 
-  /// Removes the rule [id], or every rule of [owner], or every rule when both are null.
-  Future<WarpState> remove({String? id, String? owner}) =>
-      call('remove', {if (id != null) 'id': id, if (owner != null) 'owner': owner});
+  /// Removes the rule [id], or every rule of [owner], or every rule when both are null; [by] names who asked.
+  Future<WarpState> remove({String? id, String? owner, required String by}) =>
+      call('remove', {'by': by, if (id != null) 'id': id, if (owner != null) 'owner': owner});
 }
 
 String _evalProblem(RPCError e) {

@@ -1,5 +1,5 @@
 /// Bumped when the in-app interceptor changes, so a newer glint can tell it meets an older install.
-const warpVersion = 2;
+const warpVersion = 3;
 
 /// The service extension the installed interceptor answers on.
 const warpExtension = 'ext.glint.warp';
@@ -16,10 +16,14 @@ const warpErrorTag = 'glint mock';
 /// Seconds of app running time a rule lives without a renewal.
 const warpLeaseSeconds = 15;
 
+/// How long a lapsed write rule keeps failing its requests: long enough to restart glint or wake a sleeping Mac, short enough that an app whose glint is gone recovers unaided.
+const warpBlockSeconds = 600;
+
 /// Evaluated in `dart:_http`; eval cannot declare classes, so the interceptor is closures over one state set, and it changes nothing until a rule is added.
 final warpInstallSource = _installTemplate
     .replaceAll('__VERSION__', '$warpVersion')
     .replaceAll('__LEASE__', '$warpLeaseSeconds')
+    .replaceAll('__BLOCK__', '$warpBlockSeconds')
     .replaceAll('\n', ' ');
 
 /// Evaluated in `dart:_http` with `clients` bound to every live `_HttpClient`, so the interceptor adopts those made before it.
@@ -37,7 +41,7 @@ const _installTemplate = r"""
   final held = <Map<String, dynamic>>[];
   final marked = Expando<bool>();
   final flags = <String, bool>{'installed': false, 'skip': false, 'uncovered': false, 'creating': false};
-  final counts = <String, int>{'blocked': 0, 'sweeps': 0, 'customClients': 0, 'overridesReplaced': 0};
+  final counts = <String, int>{'blocked': 0, 'unadopted': 0, 'zoned': 0, 'lapsed': 0, 'sweeps': 0, 'customClients': 0, 'overridesReplaced': 0};
   final skipHeaders = <String>{'host', 'connection', 'keep-alive', 'content-length', 'transfer-encoding', 'expect', 'te', 'proxy-connection', 'upgrade', 'accept-encoding'};
   final box = <String, dynamic>{'server': null, 'scope': null, 'previous': null, 'hook': null, 'previousHook': null, 'timer': null, 'idle': 0};
 
@@ -73,19 +77,35 @@ const _installTemplate = r"""
     return found;
   }
 
-  Future<void> mark(Uri uri, String method, String marker) async {
-    for (var i = 0; i < 20; i++) {
+  Future<void> mark(Uri uri, int? localPort, int serverPort, String marker) async {
+    for (var i = 0; i < 200; i++) {
       for (final d in HttpProfiler._profile.values.toList()) {
-        if (marked[d] == true || d.method != method || d.uri != uri) continue;
+        if (marked[d] == true || d.responseInProgress != null || d.uri != uri) continue;
         final details = d.requestDetails;
-        if (details == null) continue;
+        final connection = details == null ? null : details['connectionInfo'] as Map?;
+        if (connection == null || connection['localPort'] != localPort || connection['remotePort'] != serverPort) continue;
         marked[d] = true;
-        (details['headers'] as Map)['x-glint-mock'] = <String>[marker];
+        (details!['headers'] as Map)['x-glint-mock'] = <String>[marker];
         d.requestEvent('glint mock ' + marker);
         return;
       }
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
+  }
+
+  bool writesAt(Uri uri) => rulesAt(uri).any((r) => !isRead(r['method']));
+
+  String idAt(Uri uri) => rulesAt(uri).map((r) => r['id']).join(',');
+
+  Never refuse(Uri uri, String count, String why) {
+    counts[count] = counts[count]! + 1;
+    throw SocketException('glint mock ' + idAt(uri) + ' blocked: ' + why + ', so the request was not sent');
+  }
+
+  String proxyFromEnvironment(Uri uri, Map<String, String>? environment) {
+    if (!flags['skip']! && writesAt(uri)) refuse(uri, 'unadopted', 'this HttpClient was made outside the HttpOverrides of glint and is not adopted yet');
+    final previous = box['previous'] as HttpOverrides?;
+    return previous == null ? _HttpClient._findProxyFromEnvironment(uri, environment) : previous.findProxyFromEnvironment(uri, environment);
   }
 
   void adopt(_HttpClient c) {
@@ -99,18 +119,23 @@ const _installTemplate = r"""
       if (!flags['skip']! && server != null) {
         final at = rulesAt(uri);
         if (at.isNotEmpty) {
-          final offline = at.any((r) => r['fault'] == 'offline');
+          final offline = at.any((r) => r['fault'] == 'offline' || r['expired'] == true);
           final name = offline ? 'glint-offline.invalid' : 'glint-mock.invalid';
           final key = _HttpClientConnection.makeKey(uri.isScheme('https'), name, server.port);
           client._connectionTargets.putIfAbsent(key, () => _ConnectionTarget(key, name, server.port, false, null, (Uri u, String? proxyHost, int? proxyPort) {
             if (offline) {
               final method = profiledMethod(u);
               final rule = method == null ? null : ruleFor(u, method);
-              final blocked = method == null || (rule != null && rule['fault'] == 'offline');
-              if (blocked) {
-                if (rule != null) rule['hits'] = rule['hits'] + 1;
-                final id = rule == null ? rulesAt(u).map((r) => r['id']).join(',') : rule['id'];
-                return Future<ConnectionTask<Socket>>.delayed(Duration(milliseconds: rule == null ? 0 : rule['delayMs'] ?? 0), () => throw SocketException('glint mock ' + id.toString() + ' fault:offline', osError: const OSError('Network is unreachable', 51)));
+              final lapsed = method == null ? rulesAt(u).any((r) => r['expired'] == true) : rule != null && rule['expired'] == true;
+              if (method == null || (rule != null && (rule['fault'] == 'offline' || lapsed))) {
+                final id = rule == null ? idAt(u) : rule['id'];
+                if (lapsed) {
+                  counts['lapsed'] = counts['lapsed']! + 1;
+                } else if (rule != null) {
+                  rule['hits'] = rule['hits'] + 1;
+                }
+                final why = lapsed ? ' blocked: glint stopped renewing this mock, so the request was not sent. Restart the app to clear it' : ' fault:offline';
+                return Future<ConnectionTask<Socket>>.delayed(Duration(milliseconds: rule == null || lapsed ? 0 : rule['delayMs'] ?? 0), () => throw SocketException('glint mock ' + id.toString() + why, osError: const OSError('Network is unreachable', 51)));
               }
             }
             return Socket.startConnect(InternetAddress.loopbackIPv4, server.port);
@@ -159,7 +184,7 @@ const _installTemplate = r"""
   void takeOver() {
     if (box['scope'] == null || !identical(HttpOverrides._global, box['scope'])) {
       if (box['scope'] == null) {
-        box['scope'] = _HttpOverridesScope(create, null);
+        box['scope'] = _HttpOverridesScope(create, proxyFromEnvironment);
       } else {
         counts['overridesReplaced'] = counts['overridesReplaced']! + 1;
         flags['uncovered'] = true;
@@ -182,10 +207,12 @@ const _installTemplate = r"""
         }
         before(uri);
         if (flags['skip']! || rulesAt(uri).isEmpty) return;
-        if (flags['uncovered']! || !identical(HttpOverrides.current, box['scope'])) {
-          counts['blocked'] = counts['blocked']! + 1;
+        if (flags['uncovered']! || !identical(HttpOverrides._global, box['scope'])) {
           flags['uncovered'] = true;
-          throw SocketException('glint mock ' + rulesAt(uri).first['id'].toString() + ' blocked: the app replaced HttpOverrides, so glint could not be sure it covers this client');
+          refuse(uri, 'blocked', 'the app replaced HttpOverrides, so glint cannot be sure it covers this client');
+        }
+        if (!identical(HttpOverrides.current, box['scope'])) {
+          refuse(uri, 'zoned', 'it ran inside HttpOverrides.runZoned or runWithHttpOverrides, where glint cannot verify the client');
         }
         rewrap();
       };
@@ -229,18 +256,19 @@ const _installTemplate = r"""
     server?.close(force: false);
   }
 
-  void remove(List<String> ids, String reason) {
+  void remove(List<String> ids, String reason, String? by) {
     if (ids.isEmpty) return;
     for (final id in ids) {
       rules.remove(id);
       release(id);
       gone[id] = reason;
     }
-    postEvent('glint.warp', {'removed': ids, 'reason': reason});
+    postEvent('glint.warp', {'removed': ids, 'reason': reason, 'by': by});
     if (rules.isEmpty) restore();
   }
 
   Future<void> forward(HttpRequest r, _HttpClient client) async {
+    final upgrade = r.headers.value('upgrade') != null;
     final logging = HttpClient._enableTimelineLogging;
     Future<HttpClientRequest> opening;
     HttpClient._enableTimelineLogging = false;
@@ -255,7 +283,7 @@ const _installTemplate = r"""
     q.followRedirects = false;
     q.headers.removeAll('user-agent');
     r.headers.forEach((name, values) {
-      if (skipHeaders.contains(name)) return;
+      if (skipHeaders.contains(name) && !(upgrade && (name == 'upgrade' || name == 'connection'))) return;
       for (final v in values) {
         q.headers.add(name, v);
       }
@@ -263,6 +291,21 @@ const _installTemplate = r"""
     if (r.contentLength >= 0) q.contentLength = r.contentLength;
     await q.addStream(r);
     final s = await q.close();
+    if (upgrade && s.statusCode == HttpStatus.switchingProtocols) {
+      r.response.statusCode = s.statusCode;
+      r.response.reasonPhrase = s.reasonPhrase;
+      s.headers.forEach((name, values) {
+        for (final v in values) {
+          r.response.headers.add(name, v);
+        }
+      });
+      r.response.contentLength = 0;
+      final down = await r.response.detachSocket();
+      final up = await s.detachSocket();
+      up.listen(down.add, onDone: down.destroy, onError: (e) => down.destroy(), cancelOnError: true);
+      down.listen(up.add, onDone: up.destroy, onError: (e) => up.destroy(), cancelOnError: true);
+      return;
+    }
     final plain = s.compressionState == HttpClientResponseCompressionState.decompressed;
     r.response.statusCode = s.statusCode;
     r.response.reasonPhrase = s.reasonPhrase;
@@ -294,9 +337,18 @@ const _installTemplate = r"""
   Future<void> serve(HttpRequest r) async {
     final method = r.method;
     final uri = r.uri;
-    final client = clientFor(uri, r.connectionInfo?.remotePort);
+    final localPort = r.connectionInfo?.remotePort;
+    final serverPort = (box['server'] as HttpServer?)?.port ?? 0;
+    final client = clientFor(uri, localPort);
     try {
-      final rule = ruleFor(uri, method);
+      final upgrade = r.headers.value('upgrade') != null;
+      if (!upgrade) r.response.persistentConnection = false;
+      final rule = upgrade ? null : ruleFor(uri, method);
+      if (rule != null && rule['expired'] == true) {
+        counts['lapsed'] = counts['lapsed']! + 1;
+        (await r.response.detachSocket(writeHeaders: false)).destroy();
+        return;
+      }
       if (rule == null) {
         if (client == null || (!isRead(method) && rulesAt(uri).isEmpty)) {
           (await r.response.detachSocket(writeHeaders: false)).destroy();
@@ -313,7 +365,7 @@ const _installTemplate = r"""
       final marker = rule['id'].toString() + ' ' + action;
       final forwarding = fault == null && status == null;
       if (!forwarding) await r.drain<void>();
-      await mark(uri, method, marker);
+      await mark(uri, localPort, serverPort, marker);
       if (delay > 0) await Future<void>.delayed(Duration(milliseconds: delay));
       if (forwarding) {
         if (client == null || !isRead(method)) {
@@ -360,9 +412,16 @@ const _installTemplate = r"""
       final expired = <String>[];
       for (final r in rules.values) {
         r['left'] = r['left'] - 1;
-        if (r['left'] <= 0) expired.add(r['id']);
+        if (r['left'] > 0) continue;
+        if (r['expired'] == true || isRead(r['method'])) {
+          expired.add(r['id']);
+        } else {
+          r['expired'] = true;
+          r['left'] = __BLOCK__;
+          release(r['id']);
+        }
       }
-      remove(expired, 'expired');
+      remove(expired, 'expired', null);
       if (rules.isEmpty) {
         box['idle'] = box['idle'] + 1;
         if (box['idle'] >= __LEASE__) restore();
@@ -373,6 +432,7 @@ const _installTemplate = r"""
   Map<String, dynamic> view(Map<String, dynamic> r) => {
     for (final k in ['id', 'owner', 'method', 'url', 'status', 'fault', 'delayMs', 'hits']) k: r[k],
     'bodyBytes': r['body'] == null ? 0 : base64.decode(r['body']).length,
+    'expired': r['expired'] == true,
   };
 
   handler.add((method, p) async {
@@ -388,21 +448,24 @@ const _installTemplate = r"""
         final key = keyOf(Uri.parse(rule['url']));
         rule['key'] = key;
         rule['left'] = __LEASE__;
+        rule['expired'] = false;
         rule['hits'] = rule['hits'] ?? 0;
         final replaced = <String>[for (final r in rules.values) if (r['key'] == key && r['method'] == rule['method'] && r['id'] != rule['id']) r['id']];
         gone.remove(rule['id']);
         rules[rule['id']] = rule;
         box['idle'] = 0;
-        remove(replaced, 'replaced');
+        remove(replaced, 'replaced', rule['owner']);
       } else if (op == 'renew') {
         for (final r in rules.values) {
-          if (r['owner'] == p['owner']) r['left'] = __LEASE__;
+          if (r['owner'] != p['owner']) continue;
+          r['left'] = __LEASE__;
+          r['expired'] = false;
         }
         if (flags['installed']!) takeOver();
       } else if (op == 'remove') {
         final id = p['id'];
         final owner = p['owner'];
-        remove([for (final r in rules.values) if ((id == null || r['id'] == id) && (owner == null || r['owner'] == owner)) r['id']], 'removed');
+        remove([for (final r in rules.values) if ((id == null || r['id'] == id) && (owner == null || r['owner'] == owner)) r['id']], 'removed', p['by']);
         if (rules.isEmpty) restore();
       }
       tracked.removeWhere((w) => w.target == null);
