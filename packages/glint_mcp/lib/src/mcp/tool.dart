@@ -747,16 +747,25 @@ abstract class GlintTool {
     return '${s.substring(0, max - 1)}…';
   }
 
-  /// Drops the VM URI and keeps only the length of typed text, so the action log never holds what the agent typed.
+  /// Drops the VM URI and keeps only the length of typed text, including in step lists, so the action log never holds what the agent typed.
   Map<String, Object?>? _scrubArgs(Map<String, Object?>? args) {
     if (args == null) return null;
-    return {
-      for (final e in args.entries)
-        if (e.key != 'vmUri')
-          e.key: definition.name == 'type' && e.key == 'text' && e.value is String
-              ? '<${(e.value as String).length} chars>'
-              : e.value,
-    };
+    final kept = {...args}..remove('vmUri');
+    if (definition.name == 'type') return _maskText(kept);
+    final steps = kept['steps'];
+    if (steps is List) kept['steps'] = [for (final step in steps) _maskStep(step)];
+    return kept;
+  }
+
+  static Object? _maskStep(Object? step) {
+    if (step is! Map || step['tool'] != 'type') return step;
+    final args = step['args'];
+    return args is Map ? {...step, 'args': _maskText(args.cast<String, Object?>())} : step;
+  }
+
+  static Map<String, Object?> _maskText(Map<String, Object?> args) {
+    final text = args['text'];
+    return text is String ? {...args, 'text': '<${text.length} chars>'} : args;
   }
 }
 
