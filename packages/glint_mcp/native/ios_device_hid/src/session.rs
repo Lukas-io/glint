@@ -161,7 +161,9 @@ impl Session {
         let before = board.get(GENERAL_PASTEBOARD).await.ok().and_then(|s| s.text());
         board.set_text(text, GENERAL_PASTEBOARD).await.map_err(|e| err("stream", format!("pasteboard set failed: {e:?}")))?;
         let live = self.live.as_mut().expect("ensure_live");
-        press(&mut live.indigo, 0x19, &[keys::LEFT_GUI]).await?;
+        if let Err(failure) = press(&mut live.indigo, 0x19, &[keys::LEFT_GUI]).await {
+            return Err(self.reopen_after(failure).await);
+        }
         Ok(json!({"pasted": text.chars().count(), "previous": before}))
     }
 
@@ -298,10 +300,20 @@ impl Session {
             "button" => button(live, request).await,
             other => Err(err("badRequest", format!("unknown cmd {other:?}"))),
         };
-        if result.as_ref().is_err_and(|e| e.kind == "input") {
-            self.stop_stream().await;
+        match result {
+            Ok(()) => Ok(json!({"streamOpened": opened, "ms": started.elapsed().as_millis() as u64})),
+            Err(failure) if failure.kind == "input" => Err(self.reopen_after(failure).await),
+            Err(failure) => Err(failure),
         }
-        result.map(|()| json!({"streamOpened": opened, "ms": started.elapsed().as_millis() as u64}))
+    }
+
+    /// Replaces a session whose input failed, so a refusal such as a call is named at once; nothing is sent again.
+    async fn reopen_after(&mut self, failure: SessionError) -> SessionError {
+        self.stop_stream().await;
+        match self.ensure_live().await {
+            Err(refusal) if matches!(refusal.kind, "callInProgress" | "deviceBusy") => refusal,
+            _ => failure,
+        }
     }
 
     async fn ensure_live(&mut self) -> Result<bool, SessionError> {
