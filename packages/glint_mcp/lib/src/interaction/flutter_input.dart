@@ -1,5 +1,6 @@
 import '../runtime/app_agent.dart';
 import '../runtime/flutter_runtime.dart';
+import 'bounded_process.dart' show withoutTyped;
 
 /// Why Flutter could not take an input itself; the caller hands it to the platform instead.
 enum FlutterInputMiss {
@@ -45,8 +46,11 @@ class FlutterInput {
       }, extraMs: points.last.ms);
 
   /// Types [text] into the focused Flutter field, one character per edit so formatters see each keystroke; null when delivered.
-  Future<FlutterInputMiss?> type(String text, {int gapMs = 0}) =>
-      _call({'op': 'type', 'text': text, 'gapMs': '$gapMs'}, extraMs: gapMs * text.length);
+  Future<FlutterInputMiss?> type(String text, {int gapMs = 0}) async {
+    final miss = await _call({'op': 'type', 'text': text, 'gapMs': '$gapMs'}, extraMs: gapMs * text.length);
+    lastError = switch (lastError) { final error? => withoutTyped(error, text), null => null };
+    return miss;
+  }
 
   /// Presses an editing key ([key] is a `KeyName` name) [count] times in the focused Flutter field; null when delivered.
   Future<FlutterInputMiss?> key(String key, {int count = 1}) async =>

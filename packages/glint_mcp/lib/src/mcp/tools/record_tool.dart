@@ -175,7 +175,7 @@ class RecordTool extends GlintTool {
       } on BackendToolError catch (e) {
         app.activeRecording = null;
         return StructuredResponse.error(
-          summary: 'recording stopped but no video was written',
+          summary: 'the recording produced no finished video',
           errorKind: GlintErrorKind.backendToolError,
           detail: e.stderr,
           nextSteps: const [

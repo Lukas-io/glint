@@ -139,6 +139,7 @@ class IosSimBackend implements InteractionBackend {
   Future<void> typeText(String text, {int? keyDelayMs}) => _run(
         _BridgeCommand.type,
         [udid, text, if (keyDelayMs != null) '$keyDelayMs'],
+        typed: text,
         work: Duration(milliseconds: text.runes.length * (40 + (keyDelayMs ?? 0))),
       );
 
@@ -342,7 +343,7 @@ class IosSimBackend implements InteractionBackend {
         y: physicalY / devicePixelRatio,
       );
 
-  Future<void> _run(_BridgeCommand cmd, List<String> args, {Duration work = Duration.zero}) async {
+  Future<void> _run(_BridgeCommand cmd, List<String> args, {Duration work = Duration.zero, String? typed}) async {
     final blocker = toolchain?.blocker;
     if (blocker != null) {
       throw IosToolchainBlocked(label, blocker, toolchain!.nextSteps);
@@ -352,13 +353,17 @@ class IosSimBackend implements InteractionBackend {
       cmd.cliName,
       ...args
     ];
-    final result = await runCapped(run, binaryPath, argv, timeout: _bridgeBase + work, phase: 'bridge ${cmd.cliName}');
+    final shown = typed == null ? null : [for (final a in argv) a == typed ? '<${typed.length} chars>' : a];
+    final result = await runCapped(run, binaryPath, argv,
+        timeout: _bridgeBase + work, phase: 'bridge ${cmd.cliName}', shown: shown);
     if (result.exitCode != 0) {
+      var stderr = ((result.stderr as String?) ?? '').trim();
+      if (typed != null) stderr = withoutTyped(stderr, typed).replaceAll(RegExp(r'U\+[0-9A-F]+'), 'U+?');
       throw BackendToolError(
         backend: label,
-        command: '${_shortPath(binaryPath)} ${argv.join(' ')}',
+        command: '${_shortPath(binaryPath)} ${(shown ?? argv).join(' ')}',
         exitCode: result.exitCode,
-        stderr: ((result.stderr as String?) ?? '').trim(),
+        stderr: stderr,
       );
     }
   }

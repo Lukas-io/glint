@@ -172,8 +172,10 @@ class AdbBackend implements InteractionBackend {
 
   Future<void> _inputText(String text) async {
     for (final chunk in splitLiteralPercentS(text)) {
+      final sent = chunk.replaceAll(' ', '%s');
       await _shell(
-        ['input', 'text', quoteForDeviceShell(chunk.replaceAll(' ', '%s'))],
+        ['input', 'text', quoteForDeviceShell(sent)],
+        typed: sent,
         timeout: Duration(seconds: 5, milliseconds: 50 * chunk.length),
       );
     }
@@ -281,20 +283,22 @@ class AdbBackend implements InteractionBackend {
     return ScreenshotResult(path: path, width: size?.$1, height: size?.$2);
   }
 
-  Future<void> _shell(List<String> shellArgs, {Duration timeout = const Duration(seconds: 10)}) async {
+  Future<void> _shell(List<String> shellArgs, {Duration timeout = const Duration(seconds: 10), String? typed}) async {
+    final shown = typed == null ? null : [...shellArgs.take(2), '<typed>'];
     final result = await runCapped(
       run,
       adbPath,
       ['-s', deviceSerial, 'shell', ...shellArgs],
       timeout: timeout,
       phase: 'adb shell ${shellArgs.take(2).join(' ')}',
+      shown: shown == null ? null : ['-s', deviceSerial, 'shell', ...shown],
     );
     if (result.exitCode != 0) {
       throw BackendToolError(
         backend: label,
-        command: 'adb shell ${shellArgs.join(' ')}',
+        command: 'adb shell ${(shown ?? shellArgs).join(' ')}',
         exitCode: result.exitCode,
-        stderr: (result.stderr as String).trim(),
+        stderr: withoutTyped((result.stderr as String).trim(), typed ?? ''),
       );
     }
   }

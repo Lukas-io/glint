@@ -23,10 +23,11 @@ enum OnRunning { replace, reuse }
 
 /// How a helper is asked to stop, and how long it gets before it is killed.
 class HelperStop {
-  const HelperStop({this.signal = ProcessSignal.sigterm, this.grace = const Duration(seconds: 2)});
+  const HelperStop(
+      {this.signal = ProcessSignal.sigterm, this.grace = const Duration(seconds: 2), this.rootOnly = false});
 
-  /// For a screen recorder: only SIGINT writes a playable file, and any other signal leaves the simulator refusing new recordings.
-  static const finalise = HelperStop(signal: ProcessSignal.sigint, grace: Duration(seconds: 4));
+  /// For a screen recorder: only SIGINT writes a playable file, and a kill leaves the simulator refusing new recordings, so it gets minutes.
+  static const finalise = HelperStop(signal: ProcessSignal.sigint, grace: Duration(minutes: 2), rootOnly: true);
 
   /// Pid files written before the stop fields existed are read by their [purpose].
   factory HelperStop.fromJson(Map<String, Object?> j, String purpose) {
@@ -37,15 +38,20 @@ class HelperStop {
     return HelperStop(
       signal: j['stopSignal'] == 'int' ? ProcessSignal.sigint : ProcessSignal.sigterm,
       grace: graceMs == null ? const Duration(seconds: 2) : Duration(milliseconds: graceMs),
+      rootOnly: j['rootOnly'] == true,
     );
   }
 
   final ProcessSignal signal;
   final Duration grace;
 
+  /// Signal only the helper itself, which passes it on; its children are signalled only if it outlives [grace].
+  final bool rootOnly;
+
   Map<String, Object?> toJson() => {
         'stopSignal': signal == ProcessSignal.sigint ? 'int' : 'term',
         'graceMs': grace.inMilliseconds,
+        'rootOnly': rootOnly,
       };
 }
 
@@ -209,6 +215,7 @@ class ProcessRegistry {
   /// Command lines of processes glint ships; one found with the launchd parent has lost its glint and is reaped at startup.
   final List<RegExp> orphanSignatures = [
     RegExp(r'^\S*/\.glint/bin/glint-\S*( |$)'),
+    RegExp(r'^\S*/simctl io \S+ recordVideo .*/glint-captures/'),
     RegExp(r'^\S*/native/\S+/(debug|release)/glint-(iossim|devicehid|webcam)\S*( |$)'),
     RegExp(r'^\S*/(\.build|target)/(debug|release)/glint-(iossim|devicehid|webcam)\S*( |$)'),
     RegExp(r'xcodebuild test-without-building -xctestrun \S*/\.glint/xctest/'),
@@ -306,7 +313,7 @@ class ProcessRegistry {
       await _stopLive(live);
     } else if (only != null && (live == null || !identical(live.process, only))) {
       final stop = stopFor(only);
-      await killTree(only.pid, handle: only, signal: stop.signal, grace: stop.grace);
+      await killTree(only.pid, handle: only, stop: stop);
     }
   }
 
@@ -349,8 +356,7 @@ class ProcessRegistry {
     live.exited = true;
     final key = _key(live.info.purpose, live.info.device);
     if (identical(_live[key], live)) _live.remove(key);
-    final gone = await killTree(live.info.pid,
-        started: live.info.started, handle: live.process, signal: live.info.stop.signal, grace: live.info.stop.grace);
+    final gone = await killTree(live.info.pid, started: live.info.started, handle: live.process, stop: live.info.stop);
     if (gone) _delete(live.info);
   }
 
@@ -486,7 +492,7 @@ class ProcessRegistry {
       if (table.isSame(h.ownerPid, h.ownerStarted)) continue;
       final alive = table.isSame(h.pid, h.started);
       if (alive && h.life != HelperLife.external) {
-        final gone = await killTree(h.pid, started: h.started, signal: h.stop.signal, grace: h.stop.grace);
+        final gone = await killTree(h.pid, started: h.started, stop: h.stop);
         reaped.add(ReapedHelper(h.purpose, h.pid, 'its glint (pid ${h.ownerPid}) is gone'));
         claimed.add(h.pid);
         if (!gone) continue;
@@ -497,36 +503,40 @@ class ProcessRegistry {
     for (final row in after.rows) {
       if (row.ppid != 1 || claimed.contains(row.pid)) continue;
       if (!orphanSignatures.any((s) => s.hasMatch(row.command))) continue;
-      await killTree(row.pid, started: row.started);
+      final recorder = row.command.contains(' recordVideo ');
+      await killTree(row.pid, started: row.started, stop: recorder ? HelperStop.finalise : const HelperStop());
       reaped.add(ReapedHelper(_purposeOf(row.command), row.pid, 'orphaned (parent gone)'));
     }
     return reaped;
   }
 
   static String _purposeOf(String command) {
+    if (command.contains(' recordVideo ')) return 'screen-recording';
     final first = command.split(' ').first.split('/').last;
     return first == 'xcodebuild' ? 'xctest-runner' : first.replaceFirst(RegExp(r'-[0-9a-f.]+$'), '');
   }
 }
 
-/// Stops [pid] and everything below it: [signal] first, forceful after [grace]; true once the process is confirmed gone. With [started] it acts only if the pid still has that start time, and a [handle] that Dart still holds is stopped even when `ps` cannot list it. A pid is never signalled again once it is gone.
+/// Stops [pid] and everything below it: the signal of [stop] first, forceful after its grace; true once the process is confirmed gone. With [started] it acts only if the pid still has that start time, and a [handle] that Dart still holds is stopped even when `ps` cannot list it. A pid is never signalled again once it is gone.
 Future<bool> killTree(
   int pid, {
   String? started,
   Process? handle,
-  ProcessSignal signal = ProcessSignal.sigterm,
-  Duration grace = const Duration(seconds: 2),
+  HelperStop stop = const HelperStop(),
+  Duration? grace,
 }) async {
+  final signal = stop.signal;
+  final wait = grace ?? stop.grace;
   final table = await ProcessTable.read();
   final root = table[pid];
-  if (root == null) return handle == null ? true : await _stopHandle(handle, signal, grace);
+  if (root == null) return handle == null ? true : await _stopHandle(handle, signal, wait);
   if (started != null && started.isNotEmpty && !root.sameProcessAs(started)) return true;
   final victims = [...table.descendantsOf(pid), pid];
   final identity = {for (final v in victims) v: table[v]!.started};
-  for (final v in victims) {
+  for (final v in stop.rootOnly ? [pid] : victims) {
     _signal(v, signal, handle: v == pid ? handle : null);
   }
-  final deadline = DateTime.now().add(grace);
+  final deadline = DateTime.now().add(wait);
   while (DateTime.now().isBefore(deadline)) {
     await Future<void>.delayed(const Duration(milliseconds: 150));
     if (_allGone(await ProcessTable.read(pids: victims), identity)) return true;
