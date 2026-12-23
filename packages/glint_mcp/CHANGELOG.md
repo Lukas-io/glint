@@ -4,6 +4,8 @@ Versions follow semver; before 1.0 a minor bump may break things.
 
 ## [Unreleased]
 
+- Fixes simulator recordings left unplayable when glint exits or a call is cancelled.
+- Fixes a killed glint leaving the simulator recorder running.
 - Fixes text typed in `batch` and `record` steps being kept in the action log.
 
 ## [0.7.1] - 2026-11-08

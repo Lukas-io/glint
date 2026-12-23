@@ -20,15 +20,39 @@ class SimctlRecording implements ScreenRecording {
   final DateTime startedAt;
   final String _label;
 
+  /// Runs simctl as a child and sends it SIGINT when this wrapper is signalled or its stdin closes, so a killed glint still leaves a playable file.
+  static const _wrapper = r'''
+my $child = fork() // die "fork: $!";
+if (!$child) { $SIG{INT} = 'DEFAULT'; open(STDIN, '<', '/dev/null'); exec @ARGV; die "exec: $!" }
+$SIG{INT} = $SIG{TERM} = $SIG{HUP} = sub { kill 'INT', $child };
+my $watch = '';
+vec($watch, 0, 1) = 1;
+while (waitpid($child, 1) == 0) {
+  my $ready = $watch;
+  next unless select($ready, undef, undef, 0.05) > 0 && !sysread(STDIN, my $buffer, 64);
+  kill 'INT', $child;
+  waitpid($child, 0);
+  last;
+}
+exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+''';
+
+  /// The command that records [udid] into [path].
+  static List<String> command(String udid, String path) =>
+      ['-e', _wrapper, '--', 'xcrun', 'simctl', 'io', udid, 'recordVideo', '--codec=h264', '--force', path];
+
   /// Starts recording and returns once simctl reports the first frame ("Recording started" on stderr), or throws [BackendToolError] on early exit or timeout.
   static Future<SimctlRecording> start({
     required String udid,
     required String path,
     Duration startTimeout = const Duration(seconds: 5),
   }) async {
-    final proc = await startHelper(
-        'screen-recording', 'xcrun', ['simctl', 'io', udid, 'recordVideo', '--codec=h264', '--force', path],
-        device: udid, owner: 'sim:$udid', life: HelperLife.attachment);
+    final proc = await startHelper('screen-recording', '/usr/bin/perl', command(udid, path),
+        device: udid,
+        owner: 'sim:$udid',
+        life: HelperLife.attachment,
+        label: 'simctl io recordVideo',
+        stopWith: HelperStop.finalise);
     final started = Completer<DateTime>();
     final err = StringBuffer();
     proc.stderr.transform(const SystemEncoding().decoder).listen((chunk) {
@@ -51,7 +75,7 @@ class SimctlRecording implements ScreenRecording {
     try {
       t0 = await started.future.timeout(startTimeout);
     } on TimeoutException {
-      proc.kill(ProcessSignal.sigkill);
+      await killProcessTree(proc);
       throw BackendToolError(
         backend: 'ios-sim($udid)',
         command: 'simctl io recordVideo',
@@ -69,9 +93,10 @@ class SimctlRecording implements ScreenRecording {
     try {
       await _process.exitCode.timeout(const Duration(seconds: 10));
     } on TimeoutException {
-      _process.kill(ProcessSignal.sigkill);
+      await killProcessTree(_process);
     }
-    if (!File(path).existsSync()) {
+    final video = File(path);
+    if (!video.existsSync() || video.lengthSync() == 0) {
       throw BackendToolError(
         backend: _label,
         command: 'simctl io recordVideo (stop)',

@@ -146,10 +146,15 @@ class RecordTool extends GlintTool {
         summary: 'could not start recording',
         errorKind: GlintErrorKind.backendToolError,
         detail: e.stderr,
-        nextSteps: const [
-          'only one recording per simulator at a time',
-          'try `xcrun simctl io <udid> recordVideo --codec=h264 /tmp/t.mp4` to see the error',
-        ],
+        nextSteps: e.stderr.contains('already in progress')
+            ? const [
+                'another recording holds this simulator: wait for its owner to stop it, then record again',
+                'if nothing is recording, a recorder was killed: shut the simulator down and boot it again',
+              ]
+            : const [
+                'only one recording per simulator at a time',
+                'try `xcrun simctl io <udid> recordVideo --codec=h264 /tmp/t.mp4` to see the error',
+              ],
       );
     }
     app.activeRecording = recording;
@@ -173,6 +178,10 @@ class RecordTool extends GlintTool {
           summary: 'recording stopped but no video was written',
           errorKind: GlintErrorKind.backendToolError,
           detail: e.stderr,
+          nextSteps: const [
+            'record again',
+            'if it then says a recording is already in progress, shut the simulator down and boot it again',
+          ],
         );
       }
       app.activeRecording = null;
