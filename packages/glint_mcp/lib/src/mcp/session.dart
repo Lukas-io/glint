@@ -11,13 +11,14 @@ import '../../semantic.dart';
 import '../interaction/image_size.dart';
 import '../runtime/flutter_runtime.dart';
 import '../runtime/vm_service_runtime.dart';
+import 'app_news_reply.dart';
 import 'app_session.dart';
 import 'explore/recorder.dart';
 import 'runs/run_recorder.dart';
 import 'post_action.dart' show ScrollAnchor;
 import 'watch_registry.dart';
 
-export 'app_session.dart' show AppSession, SceneMode, TouchesOutcome;
+export 'app_session.dart' show AppSession, SceneMode, TouchesOutcome, expectingExit;
 export 'capture_ring.dart';
 
 /// How far to enrich a scene: [structural] = overlays + route (cheap);
@@ -301,6 +302,7 @@ class GlintSession {
   Future<List<ClipInfo>> detach({String? deviceId, bool gone = false}) async {
     final target = deviceId != null ? _pool[deviceId] : _active;
     if (target == null) return const [];
+    if (!gone) target.expectExit();
     final clips = await runs.finish(target.id, gone: gone);
     runs.forget(target.id);
     if (!gone) await runs.waitFor(clips);
@@ -315,6 +317,7 @@ class GlintSession {
     final clips = [for (final app in _pool.values.toList()) ...await runs.finish(app.id)];
     await runs.waitFor(clips);
     for (final app in _pool.values.toList()) {
+      app.expectExit();
       await _drop(app);
       await ProcessRegistry.instance.stopDevice(app.id);
       DeviceClaims().release(app.id);
@@ -343,7 +346,28 @@ class GlintSession {
         'process on this device (new VM service $vmUri). Read them before re-attaching next time.';
   }
 
+  final List<AppReport> _carriedNews = [];
+  static const _carriedNewsLimit = 5;
+
+  /// What dropped apps still had to say, handed out once.
+  List<AppReport> takeCarriedNews() {
+    final news = [..._carriedNews];
+    _carriedNews.clear();
+    return news;
+  }
+
+  void _carryNews(AppSession app) {
+    app.errors.flush();
+    final expected = app.exitExpected || app.droppedOnPurpose;
+    final lost = app.isLive || expected ? null : app.pendingEnd ?? 'the VM service connection was lost';
+    final report = takeReport(app, ended: app.endedReason ?? lost);
+    if (report == null) return;
+    _carriedNews.add(report);
+    if (_carriedNews.length > _carriedNewsLimit) _carriedNews.removeAt(0);
+  }
+
   Future<void> _drop(AppSession app) async {
+    _carryNews(app);
     _pool.remove(app.id);
     watches.appDropped(app);
     _retainLogs(app);

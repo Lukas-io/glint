@@ -304,6 +304,9 @@ class SessionTool extends GlintTool {
       for (final a in targets)
         if (session.launchedAppFor(a.id) != null) a
     ];
+    for (final a in targets) {
+      session.watches.detached(a);
+    }
     final clips = [for (final a in targets) ...await session.detach(deviceId: a.id)];
 
     final active = session.active;

@@ -63,6 +63,9 @@ class ShutdownSimTool extends GlintTool {
       ];
       if (foreign.isNotEmpty && !force) return _notOwned(foreign);
       final done = <String>[];
+      for (final app in session.apps) {
+        app.expectExit();
+      }
       await session.detachAll();
       for (final d in scan.devices) {
         final err = await launcher.shutdown(d.platform, d.id, adbPath: adbPath);

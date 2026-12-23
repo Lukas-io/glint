@@ -132,6 +132,13 @@ class ArmedCondition {
 
   final WatchCondition spec;
   bool? _satisfied;
+  bool _awaitSight = false;
+
+  /// Makes a `disappears` condition wait to see its target first, so a relaunch splash does not fire it.
+  void requireSight() {
+    if (spec case ShownCondition(appears: false)) _awaitSight = true;
+  }
+
   StreamSubscription<Object?>? logSubscription;
   final Map<AppSession, StreamSubscription<AppAlert>> alertSubscriptions = {};
   final Set<AppSession> httpHeld = {};
@@ -144,6 +151,10 @@ class ArmedCondition {
       case ShownCondition(:final text, :final glintId, :final appears):
         final shown = text != null ? now.textShown[text] : now.idShown[glintId];
         if (shown == null) return null;
+        if (_awaitSight) {
+          if (!shown) return null;
+          _awaitSight = false;
+        }
         final satisfied = shown == appears;
         final fresh = satisfied && _satisfied != true;
         _satisfied = satisfied;

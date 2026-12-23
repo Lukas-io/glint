@@ -7,6 +7,7 @@ import '../../interaction.dart';
 import '../../observability.dart';
 import '../../perception.dart' show InspectorReadError, SurfaceReplyLine, appBusyCause, suggestIds;
 import '../../runtime.dart';
+import 'app_news_reply.dart';
 import 'arg_aliases.dart';
 import 'batch_runner.dart' show kBatchStepTools;
 import 'call_diagnostics.dart';
@@ -373,12 +374,16 @@ abstract class GlintTool {
     }
     response = response.addWarnings(aliasWarnings);
     response = await _checkDeviceGone(session, app, response);
+    response = await _explainEnded(app, response);
     response = explainMissingBridge(response);
     response = _explainBreakpointPause(session, response);
     response = _warnSharedDevice(app, response);
     response = _warnLifecycleChecks(app, response);
     response = _warnSlept(start, response);
     response = _noteHelpers(helpersBefore, response);
+    if (!(CallProgress.current?.abandoned ?? false)) {
+      response = addAppNews(session, target == null ? session.active ?? app : app, app, response);
+    }
     logCall(session, request, response, start,
         app: app, call: call, failure: failure, helpers: await helperFields(start));
     return response.toCallResult();
@@ -489,6 +494,34 @@ abstract class GlintTool {
       nextSteps: [
         if (crash != null) 'this is a crash in the app, worth reporting to the user with the frames above',
         'relaunch the app, then `attach` again',
+      ],
+    );
+  }
+
+  /// A call that failed because the app is gone says the app ended, not that the connection dropped or no frame was drawn.
+  Future<StructuredResponse> _explainEnded(AppSession? app, StructuredResponse response) async {
+    const kinds = {
+      GlintErrorKind.connectionLost,
+      GlintErrorKind.appNotResumed,
+      GlintErrorKind.appUnresponsive,
+      GlintErrorKind.internal,
+      GlintErrorKind.backendToolError,
+    };
+    final kind = enumByName(GlintErrorKind.values, response.data?['errorKind'] as String?);
+    if (!routesByApp || app == null || app.deviceMode || !kinds.contains(kind)) return response;
+    await app.explainDrop();
+    final reason = app.endedReason ?? (app.droppedOnPurpose ? 'a change made through glint ended it' : null);
+    if (app.isLive || reason == null) return response;
+    app.news.endTold = true;
+    return StructuredResponse.error(
+      summary: 'the app ended: ${maskForReply(reason)}',
+      errorKind: GlintErrorKind.connectionLost,
+      detail: '${definition.name} found the app gone, or is what ended it',
+      nextSteps: [
+        if (app.bundleId ?? app.package case final id?)
+          'attach launch:"$id" to open it again'
+        else
+          'relaunch the app, then `attach` again',
       ],
     );
   }
@@ -719,7 +752,7 @@ abstract class GlintTool {
         elapsedMs: elapsedMs,
         summary: _shortSummary(definition.name == 'get_scene'
             ? 'read the screen (${response.summary.split('\n').length} lines)'
-            : _logText(response.summary, request.arguments)),
+            : maskForReply(_logText(response.summary, request.arguments))),
         args: _scrubArgs(request.arguments),
         armed: response.data?['armed'] as Map<String, Object?>?,
       ));
@@ -733,10 +766,10 @@ abstract class GlintTool {
       timestamp: start,
       tool: definition.name,
       elapsedMs: elapsedMs,
-      summary: _shortSummary(_logText(response.summary, request.arguments)),
+      summary: _shortSummary(maskForReply(_logText(response.summary, request.arguments))),
       errorKind: errorKind,
       detail: switch (response.data?['detail']) {
-        final String detail => _logText(detail, request.arguments),
+        final String detail => maskForReply(_logText(detail, request.arguments)),
         _ => null,
       },
       args: _scrubArgs(request.arguments),

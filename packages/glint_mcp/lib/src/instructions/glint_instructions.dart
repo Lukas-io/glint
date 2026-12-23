@@ -105,7 +105,7 @@ const _gotchas = '''
 ## Gotchas
 
 - **`type` needs focus:** `focus:<id>` taps it first; `clear:true` empties it.
-- **Scroll is content-relative:** `scroll down` shows what is below (finger swipes up).
+- **Scroll is content-relative:** `scroll down` shows what is below.
 ''';
 
 const _toolSurface = '''
@@ -125,7 +125,7 @@ tap glintId=floating_action_button → changed:true · routeChanged
 /// Full instruction text shipped with the MCP server. Assembled from
 /// independently-editable sections above.
 const String kGlintInstructions = '''
-glint lets you drive a running Flutter app on a simulator, emulator or phone. Replies share one envelope: `summary`, `warnings`, `nextSteps`, and on failure a branchable `errorKind`.
+glint lets you drive a running Flutter app on a simulator, emulator or phone. Replies share one envelope: `summary`, `warnings` (new app errors too), `nextSteps`, and on failure a branchable `errorKind`.
 
 $_mindset
 $_feedback

@@ -242,7 +242,11 @@ class DeviceTool extends GlintTool {
           return _bad('op=privacy $action requires bundleId');
         }
         if (service == 'notifications') return _iosNotificationsPrivacy(udid, bundleId);
-        final err = await sim.privacy(udid, action!, service, bundleId: bundleId);
+        final err = await expectingExit(
+          action == 'grant' ? null : session.appFor(udid),
+          () => sim.privacy(udid, action!, service, bundleId: bundleId),
+          failed: (e) => e != null,
+        );
         return _result(
             err,
             'privacy $action $service'
@@ -377,7 +381,10 @@ class DeviceTool extends GlintTool {
     final device = MediaDevice(DevicePlatform.android, serial,
         adbPath: attached is AndroidDevice ? attached.adbPath : (resolveAdbPath(null) ?? 'adb'));
     try {
-      final done = await setAndroidPrivacy(device, appId, action!, service);
+      final done = await expectingExit(
+        action == 'grant' || service == 'screen-capture' ? null : session.appFor(serial),
+        () => setAndroidPrivacy(device, appId, action!, service),
+      );
       return StructuredResponse(
         summary: '$appId on $serial · ${done.state}',
         warnings: [if (done.caution != null) done.caution!],

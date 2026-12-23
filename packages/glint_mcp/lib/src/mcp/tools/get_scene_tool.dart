@@ -125,9 +125,11 @@ class GetSceneTool extends GlintTool {
         );
       }
       final app = session.active;
-      final errorsFrom = app?.sceneErrorSeq ?? 0;
-      final renderErrors = app?.errors.since(errorsFrom) ?? const <FlutterErrorEntry>[];
-      final errorsThrough = app?.errors.lastSeq ?? 0;
+      final errorsFrom = app?.news.cursor ?? 0;
+      final renderErrors = [
+        for (final e in app?.news.untold() ?? const <FlutterErrorEntry>[])
+          if (e.kind != AlertKind.screen) e,
+      ];
       final checkViewports = subtree == null && (renderErrors.isNotEmpty || (app?.recheckViewports ?? false));
       final blankScrollables = checkViewports ? await emptyViewportCount(session.runtime) ?? 0 : 0;
       warnings.addAll([
@@ -234,9 +236,9 @@ class GetSceneTool extends GlintTool {
           textOnly: true,
         );
       }
-      if (app != null && subtree == null) {
-        app.sceneErrorSeq = errorsThrough;
-        app.recheckViewports = false;
+      if (app != null && !(CallProgress.current?.abandoned ?? false)) {
+        app.news.markTold(renderErrors);
+        app.recheckViewports = subtree != null && (app.recheckViewports || renderErrors.isNotEmpty);
       }
       return reply;
     });
