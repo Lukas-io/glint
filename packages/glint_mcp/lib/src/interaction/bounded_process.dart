@@ -11,7 +11,7 @@ import 'backend.dart';
 import 'result.dart';
 
 export '../observability/process_tree.dart' show killProcessTree;
-export 'package:glint_core/glint_core.dart' show HelperLife, OnRunning;
+export 'package:glint_core/glint_core.dart' show HelperLife, HelperStop, OnRunning;
 
 /// The cap for a child process whose site names none.
 const Duration kDefaultProcessTimeout = Duration(seconds: 30);
@@ -118,6 +118,7 @@ Future<Process> startHelper(
   String? label,
   Map<String, String>? environment,
   String? workingDirectory,
+  HelperStop stopWith = const HelperStop(),
 }) async {
   CallProgress.checkAlive();
   final process = await ProcessRegistry.instance.start(
@@ -130,6 +131,7 @@ Future<Process> startHelper(
     onRunning: onRunning,
     environment: environment,
     workingDirectory: workingDirectory,
+    stopWith: stopWith,
   );
   return _ownedByCall(process, label ?? describeCommand(executable, arguments));
 }

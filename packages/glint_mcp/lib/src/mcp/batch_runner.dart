@@ -214,7 +214,7 @@ class StepOutcome {
   String line({DateTime? origin}) {
     final fired = origin == null ? '' : ', fired at ${startedAt.difference(origin).inMilliseconds} ms';
     final app = args['app'];
-    return '$index. ${app == null ? '' : '[$app] '}$tool ${stepTarget(args)} → '
+    return '$index. ${app == null ? '' : '[$app] '}$tool ${stepTarget(tool, args)} → '
         '${isError ? "FAIL ${response.data?['errorKind']}: " : ""}'
         '${shortSummary(response.summary)}'
         '${changeUnknown ? " · changed unknown: $unknownReason" : changeCategory != null ? " · $changeCategory" : ""}'
@@ -413,13 +413,14 @@ String shortSummary(String s) {
 }
 
 /// The most informative argument for a step's one-line label.
-String stepTarget(Map<String, Object?> a) {
+String stepTarget(String tool, Map<String, Object?> a) {
   for (final k in const [
     'glintId', 'focus', 'targetGlintId', 'targetTextContent', //
     'text', 'fromGlintId', 'direction', 'button', 'key',
   ]) {
     final v = a[k];
     if (v != null) {
+      if (tool == 'type' && k == 'text' && v is String) return 'text=<${v.length} chars>';
       return '$k=${v is String && v.length > 30 ? '${v.substring(0, 29)}…' : v}';
     }
   }
