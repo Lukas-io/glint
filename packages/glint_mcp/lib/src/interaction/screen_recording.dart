@@ -25,9 +25,10 @@ class SimctlRecording implements ScreenRecording {
     required String udid,
     required String path,
     Duration startTimeout = const Duration(seconds: 5),
+    String purpose = 'screen-recording',
   }) async {
     final proc = await startHelper(
-        'screen-recording', 'xcrun', ['simctl', 'io', udid, 'recordVideo', '--codec=h264', '--force', path],
+        purpose, 'xcrun', ['simctl', 'io', udid, 'recordVideo', '--codec=h264', '--force', path],
         device: udid, owner: 'sim:$udid', life: HelperLife.attachment);
     final started = Completer<DateTime>();
     final err = StringBuffer();
@@ -62,6 +63,9 @@ class SimctlRecording implements ScreenRecording {
     }
     return SimctlRecording._(proc, path, t0, 'ios-sim($udid)');
   }
+
+  /// Completes when the recorder process ends, asked or not.
+  Future<int> get exited => _process.exitCode;
 
   @override
   Future<String> stop() async {
