@@ -52,19 +52,23 @@ FutureOr<CallToolResult> bodiesPurge(CallToolRequest request) async {
     final rowCount = counts['rowCount'] ?? 0;
     final totalBytes = counts['totalBytes'] ?? 0;
     final totalMb = (totalBytes / (1024 * 1024)).toStringAsFixed(2);
+    final textOnly = dao.countPurgeableText(sessionId: sessionId, olderThanMs: olderThanMs);
+    final nothing = rowCount == 0 && textOnly == 0;
 
     if (!confirm) {
       return jsonResult({
-        'summary': rowCount == 0
+        'summary': nothing
             ? 'DRY-RUN — nothing to purge matching filters.'
-            : 'DRY-RUN — would purge $rowCount body BLOB(s) totaling $totalMb MB. Cannot be undone.',
+            : 'DRY-RUN — would purge $rowCount body BLOB(s) totaling $totalMb MB. Cannot be undone.'
+                '${textOnly > 0 ? ' Also removes indexed text left for $textOnly request(s) with no stored body.' : ''}',
         'dryRun': true,
         'sessionId': sessionId,
         'olderThanMs': olderThanMs,
         'wouldPurgeRows': rowCount,
         'wouldPurgeBytes': totalBytes,
+        'wouldPurgeTextOnly': textOnly,
         'nextSteps': [
-          if (rowCount == 0)
+          if (nothing)
             'Widen the filter — increase olderThanMs or drop sessionId'
           else
             'bodies_purge ${sessionId != null ? "sessionId:$sessionId " : ""}${olderThanMs != null ? "olderThanMs:$olderThanMs " : ""}confirm:true — execute',
@@ -72,7 +76,7 @@ FutureOr<CallToolResult> bodiesPurge(CallToolRequest request) async {
       });
     }
 
-    final (:purged, :sessions) = dao.purgeBodies(sessionId: sessionId, olderThanMs: olderThanMs);
+    final (:purged, :textPurged, :sessions) = dao.purgeBodies(sessionId: sessionId, olderThanMs: olderThanMs);
     sessions.forEach(PlaintextIndex.instance.forget);
     final elsewhere = sessions.isEmpty ? const <int>{} : dao.sessionsCapturedElsewhere();
     final capturing = [
@@ -80,11 +84,13 @@ FutureOr<CallToolResult> bodiesPurge(CallToolRequest request) async {
         if (SessionRegistry.instance.attachedById(sid) != null || elsewhere.contains(sid)) sid,
     ]..sort();
     return jsonResult({
-      'summary': purged == 0
+      'summary': purged == 0 && textPurged == 0
           ? 'No bodies matched filters — nothing purged.'
-          : 'Purged $purged body BLOB(s) (~$totalMb MB). Metadata in http_requests is preserved.',
+          : 'Purged $purged body BLOB(s) (~$totalMb MB). Metadata in http_requests is preserved.'
+              '${textPurged > 0 ? ' Removed indexed text for $textPurged request(s) with no stored body.' : ''}',
       'purgedBodies': purged,
       'purgedBytes': totalBytes,
+      'purgedTextOnly': textPurged,
       'sessionId': sessionId,
       'olderThanMs': olderThanMs,
       if (sessions.isNotEmpty) 'purgedSessions': sessions.toList()..sort(),

@@ -101,7 +101,7 @@ void main() {
       final res = await networkGet(CallToolRequest(name: 'network_get', arguments: {'sessionId': id, 'id': 'r1'}));
       final text = res.structuredContent.toString();
       expect(text, isNot(contains('backfilling')));
-      expect(text, contains('never captured'));
+      expect(text, contains('never saved'));
     });
   });
 

@@ -63,7 +63,7 @@ So `WHERE response_size = 0` finds genuinely-empty responses, while
 after the body is read. The structured tools render `-1` as a `false` flag
 instead of a misleading negative number (`sizeKnown` in `network_get`,
 `requestSizeKnown` / `responseSizeKnown` in `network_list`), and `network_get`
-pairs it with `bodyStatus` (`stored` / `empty` / `pending` / `unavailable`) so a
+pairs it with `bodyStatus` (`stored` / `empty` / `pending` / `evicted` / `purged` / `unavailable`) so a
 chunked-but-present body is never confused with an empty one.
 
 ## Args

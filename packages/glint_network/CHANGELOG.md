@@ -4,6 +4,13 @@ Versions follow semver; before 1.0 a minor bump may break things.
 
 ## [Unreleased]
 
+- Adds `bodyStatus` values `evicted` and `purged`, with a reason and next step. (#340)
+- Adds `search-index` as a body source when only the indexed text is left. (#340)
+- Fixes `bodies_purge` leaving body text searchable after the body was already gone. (#340)
+- Fixes the size cap evicting again when `VACUUM` could not run. (#340)
+- Fixes search and eviction writes being left half done by a crash. (#340)
+- Improves `db_vacuum` memory use on large databases. (#340)
+
 ## [0.13.3] - 2026-11-08
 
 - Shortens the changelog to one row per change.

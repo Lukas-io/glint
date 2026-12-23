@@ -1,19 +1,15 @@
-/// Classifies why a captured body is present or absent, so an agent can tell
-/// "the server sent nothing" from "we could not capture it in time" (issue
-/// #59). [row] is an `http_requests` row; [which] is `request` | `response`;
-/// [hasBytes] is whether a non-empty body was decoded.
-///
-/// Returns a map merged into the tool response:
-/// - `stored`     — a body is present.
-/// - `empty`      — the request genuinely had no body (size 0, or the backfill
-///                  ran and stored nothing).
-/// - `pending`    — the async body backfill has not run yet.
-/// - `unavailable`— the body was lost (evicted by the VM profiler before
-///                  backfill, or the fetch failed) after `fetchAttempts` tries.
+/// `body_fetch_attempts` marker for a body the size cap removed; negative so older builds still read it as `unavailable`.
+const int evictedBodyMarker = -1;
+
+/// `body_fetch_attempts` marker for a body `bodies_purge` removed.
+const int purgedBodyMarker = -2;
+
+/// Merged into a tool reply as `bodyStatus`: `stored`, `empty`, `pending`, `evicted`, `purged` or `unavailable` (not stored, cause unknown); [settled] means no process still captures the session.
 Map<String, Object?> bodyStatusFor({
   required Map<String, Object?> row,
   required String which,
   required bool hasBytes,
+  bool settled = false,
 }) {
   if (hasBytes) return const {'bodyStatus': 'stored'};
 
@@ -21,14 +17,29 @@ Map<String, Object?> bodyStatusFor({
   final fetched = (row['bodies_fetched'] as int? ?? 0) != 0;
   final attempts = row['body_fetch_attempts'] as int? ?? 0;
 
-  // size 0 = genuinely empty; size -1 = unknown/chunked (a body likely existed).
   if (size == 0) return const {'bodyStatus': 'empty'};
-  if (fetched) return const {'bodyStatus': 'empty'};
-  if (attempts == 0) return const {'bodyStatus': 'pending'};
+  if (attempts == evictedBodyMarker) {
+    return const {
+      'bodyStatus': 'evicted',
+      'reason': 'Removed by the database size cap to make room.',
+      'nextStep': 'Reproduce the request to capture it again; GLINT_NETWORK_MAX_DB_BYTES raises the cap.',
+    };
+  }
+  if (attempts == purgedBodyMarker) {
+    return const {
+      'bodyStatus': 'purged',
+      'reason': 'Removed by bodies_purge.',
+      'nextStep': 'Reproduce the request to capture it again.',
+    };
+  }
+  final bodiless = row['method'] == 'HEAD' || row['status_code'] == 304;
+  if (fetched && (bodiless || size == null || size < 0)) return const {'bodyStatus': 'empty'};
+  if (!fetched && attempts == 0 && !settled) return const {'bodyStatus': 'pending'};
   return {
     'bodyStatus': 'unavailable',
-    'fetchAttempts': attempts,
-    'reason': 'evicted-before-backfill-or-fetch-failed',
+    if (attempts > 0) 'fetchAttempts': attempts,
+    'reason': 'Not stored: never saved, or removed since.',
+    'nextStep': 'Reproduce the request to capture it again.',
   };
 }
 

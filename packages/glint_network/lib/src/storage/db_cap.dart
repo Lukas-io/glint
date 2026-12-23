@@ -1,5 +1,7 @@
 import 'dart:io' as io;
 
+import 'package:sqlite3/sqlite3.dart' as sql;
+
 import '../config/db_cap_config.dart';
 import 'captures_db.dart';
 import 'plaintext_index.dart';
@@ -14,6 +16,7 @@ class EvictionResult {
     required this.sessionsDropped,
     required this.oldestRetainedMs,
     required this.atMs,
+    this.vacuumError,
   });
 
   final int bytesFreed;
@@ -22,6 +25,7 @@ class EvictionResult {
   final int sessionsDropped;
   final int? oldestRetainedMs;
   final int atMs;
+  final String? vacuumError;
 
   Map<String, Object?> toJson() => {
         'bytesFreed': bytesFreed,
@@ -30,6 +34,9 @@ class EvictionResult {
         'sessionsDropped': sessionsDropped,
         if (oldestRetainedMs != null) 'oldestRetainedMs': oldestRetainedMs,
         'atMs': atMs,
+        if (vacuumError != null) 'vacuumFailed': vacuumError,
+        if (vacuumError != null)
+          'nextStep': 'Nothing more is removed for this; free disk space or close other servers, then run db_vacuum.',
       };
 }
 
@@ -79,70 +86,46 @@ class DbCapManager {
       ...protectedSessionIds,
       ..._dao.sessionsCapturedElsewhere(),
     };
-
     final target = (cap * 0.9).floor();
-    final need = originalSize - target;
 
-    var bodiesDropped = 0;
-    var logsDropped = 0;
+    final evicted = _dao.transaction(() => _evictRows(cap, target, protected));
+    evicted.sessions.forEach(PlaintextIndex.instance.forget);
+
+    var vacuumError = _tryVacuum();
     var sessionsDropped = 0;
-
-    // 1. Oldest bodies (exact bytes freed).
-    final b = _dao.evictOldestBodies(
-      targetBytes: need,
-      protectedSessionIds: protected,
-    );
-    bodiesDropped = b.dropped;
-    b.sessions.forEach(PlaintextIndex.instance.forget);
-    var freedEstimate = b.bytesFreed;
-
-    // 2. Oldest logs, if bodies were not enough.
-    if (freedEstimate < need) {
-      final rowsNeeded = ((need - freedEstimate) / _bytesPerLogRow).ceil();
-      logsDropped = _dao.evictOldestLogs(
-        maxRows: rowsNeeded,
-        protectedSessionIds: protected,
-      );
-      freedEstimate += logsDropped * _bytesPerLogRow;
+    if (vacuumError == null && _dao.dbUsedBytes() > cap) {
+      final dropped = _dao.transaction(() => _dropSessions(cap, target, protected));
+      dropped.forEach(PlaintextIndex.instance.forget);
+      sessionsDropped = dropped.length;
+      if (sessionsDropped > 0) vacuumError = _tryVacuum();
     }
 
-    // Reclaim the pages so the file shrinks, then measure for real.
-    _dao.vacuum();
-    var size = _dao.dbSizeBytes();
-
-    // 3. Whole oldest sessions, if still over. Estimate how many to drop from
-    // the average evictable-session size so we vacuum once, not per session.
-    if (size > cap) {
-      final evictable = _dao.sessionIdsOldestFirst(protectedSessionIds: protected);
-      if (evictable.isNotEmpty) {
-        final avg = (size / evictable.length).ceil();
-        var toDrop = ((size - target) / avg).ceil();
-        if (toDrop < 1) toDrop = 1;
-        if (toDrop > evictable.length) toDrop = evictable.length;
-        for (var i = 0; i < toDrop; i++) {
-          if (_dao.deleteSession(evictable[i])) sessionsDropped++;
-          PlaintextIndex.instance.forget(evictable[i]);
-        }
-        _dao.vacuum();
-        size = _dao.dbSizeBytes();
-      }
-    }
-
+    final size = _dao.dbSizeBytes();
     final result = EvictionResult(
       bytesFreed: originalSize - size,
-      bodiesDropped: bodiesDropped,
-      logsDropped: logsDropped,
+      bodiesDropped: evicted.bodies,
+      logsDropped: evicted.logs,
       sessionsDropped: sessionsDropped,
       oldestRetainedMs: _dao.oldestRetainedRequestMs(),
       atMs: nowMs ?? DateTime.now().millisecondsSinceEpoch,
+      vacuumError: vacuumError,
     );
+    if (vacuumError != null) {
+      io.stderr.writeln(
+        'glint_network: VACUUM failed, so the DB file stays ${_mb(size)}MB (cap ${_mb(cap)}MB): $vacuumError',
+      );
+    }
 
-    final droppedAnything = bodiesDropped > 0 || logsDropped > 0 || sessionsDropped > 0;
+    final droppedAnything = evicted.bodies > 0 || evicted.logs > 0 || sessionsDropped > 0;
     if (!droppedAnything) {
+      if (vacuumError != null) {
+        lastEviction = {...?lastEviction, ...result.toJson()};
+        return result;
+      }
       // Over cap, but everything left belongs to an attached session — we never
       // evict live data. Warn once on transition; don't clobber the last real
       // eviction record with a no-op result.
-      if (!_warnedNothingEvictable) {
+      if (size > cap && !_warnedNothingEvictable) {
         _warnedNothingEvictable = true;
         io.stderr.writeln(
           'glint_network: DB is ${_mb(size)}MB (> ${_mb(cap)}MB cap) but '
@@ -161,6 +144,45 @@ class DbCapManager {
       '${result.sessionsDropped} session(s), freed ${_mb(result.bytesFreed)}MB.',
     );
     return result;
+  }
+
+  /// Evicts oldest bodies, then oldest logs; sized from the pages in use so free pages are not evicted for twice.
+  ({int bodies, int logs, Set<int> sessions}) _evictRows(int cap, int target, Set<int> protected) {
+    final used = _dao.dbUsedBytes();
+    if (used <= cap) return (bodies: 0, logs: 0, sessions: const <int>{});
+    final need = used - target;
+    final bodies = _dao.evictOldestBodies(targetBytes: need, protectedSessionIds: protected);
+    var logs = 0;
+    if (bodies.bytesFreed < need) {
+      logs = _dao.evictOldestLogs(
+        maxRows: ((need - bodies.bytesFreed) / _bytesPerLogRow).ceil(),
+        protectedSessionIds: protected,
+      );
+    }
+    return (bodies: bodies.dropped, logs: logs, sessions: bodies.sessions);
+  }
+
+  /// Drops whole oldest sessions, estimated from the average size so one VACUUM covers them all.
+  List<int> _dropSessions(int cap, int target, Set<int> protected) {
+    final used = _dao.dbUsedBytes();
+    if (used <= cap) return const [];
+    final evictable = _dao.sessionIdsOldestFirst(protectedSessionIds: protected);
+    if (evictable.isEmpty) return const [];
+    final average = (used / evictable.length).ceil();
+    final toDrop = ((used - target) / average).ceil().clamp(1, evictable.length);
+    return [
+      for (final id in evictable.take(toDrop))
+        if (_dao.deleteSession(id)) id,
+    ];
+  }
+
+  String? _tryVacuum() {
+    try {
+      _dao.vacuum();
+      return null;
+    } on sql.SqliteException catch (e) {
+      return e.message;
+    }
   }
 
   static String _mb(int bytes) => (bytes / (1024 * 1024)).toStringAsFixed(1);

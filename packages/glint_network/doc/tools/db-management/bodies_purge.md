@@ -19,7 +19,7 @@ when_to_use: When the DB is large because of body BLOBs but you want to keep the
 
 ## How it works
 
-Dry-run (default): counts rows and bytes via a single SQL aggregate so the agent can echo the impact before committing. Confirmed, in one transaction: `DELETE FROM http_bodies WHERE <filter>`, then for exactly the purged requests `bodies_fetched` goes back to 0 and their body text leaves the full-text search index (`http_search`). Their URLs stay searchable, and other requests are untouched. Decrypted body text this process held in memory for search (body decryption on) is dropped for every purged session and rebuilt from what is left on the next search. **Disk space is NOT reclaimed**: run `db_vacuum` afterwards.
+Dry-run (default): counts rows and bytes via a single SQL aggregate so the agent can echo the impact before committing. Confirmed, in one transaction: `DELETE FROM http_bodies WHERE <filter>`, then for exactly the purged requests `bodies_fetched` goes back to 0 and their body text leaves the full-text search index (`http_search`). Text the index still held for requests with no stored body is removed too. Their URLs stay searchable, the requests report `bodyStatus:"purged"`, and other requests are untouched. Decrypted body text this process held in memory for search (body decryption on) is dropped for every purged session and rebuilt from what is left on the next search. **Disk space is NOT reclaimed**: run `db_vacuum` afterwards.
 
 Filters combine with AND. `olderThanMs` matches a body when its own request (same session, same request id) started before the cutoff.
 

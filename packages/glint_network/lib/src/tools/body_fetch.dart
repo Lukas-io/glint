@@ -65,6 +65,13 @@ Map<String, Object?>? readableBodyJson(Uint8List? bytes, String? mimeType, {requ
   return {...decoded, ...readable.flags};
 }
 
+/// Reply `source` for text rebuilt from the search index because the body itself is not stored.
+const searchIndexSource = 'search-index';
+
+/// The warning that goes with [searchIndexSource].
+const searchIndexWarning =
+    'The body is not stored; this is its text from the search index and may not match byte for byte.';
+
 /// Resolves the raw bytes of one captured body, shared by `network_body` and
 /// `network_body_outline` so both flows fetch identically (live VM with a
 /// persisted-DB fallback, or history). Mirrors the order the writer uses:
@@ -112,6 +119,10 @@ Future<RawBodyFetch> _fetchRawBodyBytes(
     source = 'history';
     final dao = CapturesDao();
     bytes = dao.getBody(sid, id, which);
+    if (bytes == null) {
+      bytes = dao.getIndexedText(sid, id, which);
+      if (bytes != null) source = searchIndexSource;
+    }
     final row = dao.getHttpRequest(sid, id);
     if (row == null) {
       return (
@@ -186,6 +197,14 @@ Future<RawBodyFetch> _fetchRawBodyBytes(
         error: null,
       );
     }
+    final indexed = CapturesDao().getIndexedText(scope.sessionId, id, which);
+    final dbRow = CapturesDao().getHttpRequest(scope.sessionId, id);
+    if (indexed != null && dbRow != null) {
+      return (bytes: indexed, mimeType: storedContentType(dbRow, which), source: searchIndexSource, error: null);
+    }
+    if (((dbRow?['body_fetch_attempts'] as int?) ?? 0) < 0) {
+      return (bytes: null, mimeType: null, source: 'live-db-fallback', error: null);
+    }
     return (
       bytes: null,
       mimeType: null,
@@ -218,10 +237,7 @@ Future<RawBodyFetch> _fetchRawBodyBytes(
   return (bytes: bytes, mimeType: mimeType, source: source, error: null);
 }
 
-/// Renders the "no bytes for this body" result, shared so `network_body` and
-/// `network_body_outline` agree on the bodyStatus (#59) explanation: a body
-/// that is `pending` (retry), `unavailable` (lost upstream), or `empty` (the
-/// server genuinely sent nothing).
+/// Renders the "no bytes for this body" result, shared so the body tools agree on the bodyStatus (#59).
 CallToolResult noBodyResult(
   Scope scope,
   String id,
@@ -230,31 +246,22 @@ CallToolResult noBodyResult(
   String? mimeType,
 ) {
   final statusRow = CapturesDao().getHttpRequest(scope.sessionId, id);
+  // A history view of a session some server process still captures into is not ended.
+  final ended = !scope.isLive && CapturesDao().getSession(scope.sessionId)?['ended_at'] != null;
   final status = statusRow == null
       ? <String, Object?>{
           'bodyStatus': 'unavailable',
           'reason': 'request-not-in-db',
         }
-      : bodyStatusFor(row: statusRow, which: which, hasBytes: false);
+      : bodyStatusFor(row: statusRow, which: which, hasBytes: false, settled: ended);
   final bodyStatus = status['bodyStatus'];
-  final warnings = <String>[];
-  if (bodyStatus == 'pending') {
-    // A history view of a session some server process still captures into is not ended.
-    final ended = !scope.isLive && CapturesDao().getSession(scope.sessionId)?['ended_at'] != null;
-    warnings.add(
-      !ended
-          ? '$which body not captured yet — the writer backfills async. Retry '
-              'in ~2s, or fetch in live mode.'
-          : 'The session ended before this $which body was persisted; the '
-              'bytes are unrecoverable. Relaunch the app and reproduce the '
-              'request to capture it.',
-    );
-  } else if (bodyStatus == 'unavailable') {
-    warnings.add(
-      'The $which body was lost before capture (the VM evicted it before '
-      'the async backfill); this is NOT "the server sent nothing".',
-    );
-  }
+  final nextStep = status['nextStep'] as String?;
+  final warnings = <String>[
+    if (bodyStatus == 'pending')
+      '$which body not captured yet — the writer backfills async. Retry in ~2s, or fetch in live mode.'
+    else if (bodyStatus != 'empty' && status['reason'] != null)
+      'No $which body: ${status['reason']} This is not "the server sent nothing".',
+  ];
   return jsonResult({
     'source': source,
     'scope': scope.toBlock(),
@@ -266,7 +273,8 @@ CallToolResult noBodyResult(
     'totalSize': 0,
     ...status,
     if (warnings.isNotEmpty) 'warnings': warnings,
-    'nextSteps': const [
+    'nextSteps': [
+      if (nextStep != null) nextStep,
       'network_get id:<id> — confirm the request exists and check headers',
     ],
   }, scopeSessionId: scope.sessionId, scopeNote: scope.note);
