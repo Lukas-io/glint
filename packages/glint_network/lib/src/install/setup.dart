@@ -212,7 +212,7 @@ bool _hasMcpEntry(Map<String, Object?> json, String key) {
   return servers.containsKey(key);
 }
 
-/// One report per MCP entry in [config] that still uses a retired name, with its replacement.
+/// One report per MCP entry in [config] that still uses a retired name; it names what to change and never prints a value.
 List<String> retiredEntries(String path, Map<String, Object?> config) {
   final projects = config['projects'];
   return [
@@ -224,59 +224,116 @@ List<String> retiredEntries(String path, Map<String, Object?> config) {
   ];
 }
 
-List<String> _retiredServers(String location, Object? servers) => [
-      if (servers is Map)
-        for (final server in servers.entries)
-          if (server.value case final Map<dynamic, dynamic> entry)
-            if (_isRetired('${server.key}', entry)) _replacement(location, '${server.key}', entry),
-    ];
+List<String> _retiredServers(String location, Object? servers) {
+  if (servers is! Map) return const [];
+  final reports = <String>[];
+  for (final server in servers.entries) {
+    final entry = server.value;
+    if (entry is! Map) continue;
+    final name = '${server.key}';
+    final steps = _renameSteps(name, entry, servers['glint-network']);
+    if (steps.isEmpty) continue;
+    reports.add('Old names in $location, entry "$name":\n${steps.map((s) => '  - $s').join('\n')}');
+  }
+  return reports;
+}
 
-bool _isRetired(String name, Map<dynamic, dynamic> entry) =>
-    name == 'flutter-network' || _runsLegacyCommand(entry) || _envNames(entry).any(_isLegacyEnvName);
+List<String> _renameSteps(String name, Map<dynamic, dynamic> entry, Object? current) {
+  final command = '${entry['command']}';
+  final newCommand = _isLegacyExecutable(command) ? _swapName(command) : null;
+  final targets = _legacyTargets(entry);
+  final envNames = _envNames(entry).toSet();
+  final oldEnv = envNames.where(_isLegacyEnvName).toList();
+  final oldInArgs = _oldNamesInArgs(entry);
+  final oldEntryName = name == 'flutter-network';
+  if (!oldEntryName && newCommand == null && targets.isEmpty && oldEnv.isEmpty && oldInArgs.isEmpty) {
+    return const [];
+  }
+  if (oldEntryName && current is Map) return [_mergeStep(entry, current)];
+  return [
+    if (oldEntryName) 'rename the entry to "glint-network"',
+    if (newCommand != null) 'set "command" to "$newCommand"',
+    for (final target in targets) 'in "args", replace "$target" with "${_swapTarget(target)}"',
+    for (final old in oldInArgs)
+      envNames.contains(currentEnvName(old))
+          ? 'in "args", delete $old; ${currentEnvName(old)} is already set in "env"'
+          : 'in "args", rename $old to ${currentEnvName(old)} and keep its value',
+    for (final old in oldEnv)
+      envNames.contains(currentEnvName(old))
+          ? 'in "env", delete $old; ${currentEnvName(old)} is already set'
+          : 'in "env", rename $old to ${currentEnvName(old)} and keep its value',
+  ];
+}
 
-Iterable<String> _envNames(Map<dynamic, dynamic> entry) =>
-    entry['env'] is Map ? (entry['env'] as Map).keys.map((k) => '$k') : const [];
-
-bool _isLegacyEnvName(String name) => name.startsWith(legacyEnvPrefix);
+/// What to do with the old entry when a "glint-network" one already sits beside it.
+String _mergeStep(Map<dynamic, dynamic> old, Map<dynamic, dynamic> current) {
+  String renamed(String env) => _isLegacyEnvName(env) ? currentEnvName(env) : env;
+  final missing = [
+    ..._flags(old).difference(_flags(current)),
+    ..._allEnvNames(old).map(renamed).toSet().difference(_allEnvNames(current).map(renamed).toSet()),
+  ];
+  return missing.isEmpty
+      ? 'delete this entry; "glint-network" already has its settings'
+      : 'move ${missing.join(', ')} to the "glint-network" entry, then delete this entry';
+}
 
 List<String> _args(Map<dynamic, dynamic> entry) =>
     entry['args'] is List ? (entry['args'] as List).map((a) => '$a').toList() : const [];
 
-bool _runsLegacyCommand(Map<dynamic, dynamic> entry) =>
-    _isLegacyExecutable('${entry['command']}') || (_runsThroughDart(entry) && _args(entry).any(_isLegacyTarget));
+/// The args split into words, so a `sh -c` or `cmd /c` script is read too.
+List<String> _words(Map<dynamic, dynamic> entry) =>
+    [for (final arg in _args(entry)) ...arg.split(RegExp('[\\s;&|"\']+')).where((w) => w.isNotEmpty)];
 
-bool _runsThroughDart(Map<dynamic, dynamic> entry) =>
-    const {'dart', 'flutter', 'fvm'}.contains(p.basenameWithoutExtension('${entry['command']}'));
+Set<String> _flags(Map<dynamic, dynamic> entry) => {
+      for (final word in _words(entry))
+        if (word.startsWith('--')) word.split('=').first
+    };
 
-bool _isLegacyExecutable(String command) => p.basenameWithoutExtension(command) == legacyName;
+Iterable<String> _envNames(Map<dynamic, dynamic> entry) =>
+    entry['env'] is Map ? (entry['env'] as Map).keys.map((k) => '$k') : const [];
 
-/// A `dart run` target; a plain directory path is left alone because the data folder keeps the old name.
-bool _isLegacyTarget(String arg) =>
-    arg == legacyName || arg.endsWith(':$legacyName') || arg.endsWith('$legacyName.dart');
+Set<String> _allEnvNames(Map<dynamic, dynamic> entry) => {
+      ..._envNames(entry),
+      for (final word in _words(entry))
+        if (RegExp(r'^([A-Z][A-Z0-9_]*)=').firstMatch(word) case final match?) match.group(1)!,
+    };
 
-String _replacement(String location, String name, Map<dynamic, dynamic> entry) {
-  final direct = _isLegacyExecutable('${entry['command']}');
-  final args = _args(entry);
-  final dartTarget = !direct && _runsThroughDart(entry) && args.any(_isLegacyTarget);
-  final env = entry['env'] is Map ? (entry['env'] as Map) : const {};
-  final replacement = <String, Object?>{
-    ...entry.cast<String, Object?>(),
-    if (direct) 'command': 'glint_network',
-    if (dartTarget) 'command': 'glint_network',
-    if (dartTarget) 'args': args.sublist(args.indexWhere(_isLegacyTarget) + 1),
-    if (env.isNotEmpty)
-      'env': {
-        for (final key in _envNames(entry))
-          if (!_isLegacyEnvName(key))
-            key: '<current value>'
-          else if (!env.containsKey(currentEnvName(key)))
-            currentEnvName(key): '<value of $key>',
-      },
+bool _isLegacyEnvName(String name) => name.startsWith(legacyEnvPrefix);
+
+Set<String> _oldNamesInArgs(Map<dynamic, dynamic> entry) => {
+      for (final arg in _args(entry))
+        for (final match in RegExp('$legacyEnvPrefix[A-Z0-9_]+').allMatches(arg)) match.group(0)!,
+    };
+
+/// The words in the args that launch the old command; a path given to an option is left alone, as the data folder keeps the old name.
+Set<String> _legacyTargets(Map<dynamic, dynamic> entry) {
+  final launcher = p.windows.basenameWithoutExtension('${entry['command']}');
+  final wrapper = const {'sh', 'bash', 'zsh', 'cmd', 'env'}.contains(launcher);
+  if (!wrapper && !const {'dart', 'flutter', 'fvm'}.contains(launcher)) return const {};
+  final words = _words(entry);
+  return {
+    for (var i = 0; i < words.length; i++)
+      if (_isLegacyTarget(words[i]) ||
+          (wrapper && _isLegacyExecutable(words[i]) && !_isPathValue(words[i], i == 0 ? '' : words[i - 1])))
+        words[i],
   };
-  final newName = name == 'flutter-network' ? 'glint-network' : name;
-  return 'Old names in $location, entry "$name". Replace it with:\n'
-      '"$newName": ${const JsonEncoder.withIndent('  ').convert(replacement)}';
 }
+
+bool _isPathValue(String word, String previous) =>
+    word.startsWith('-') || word.contains('=') || previous == '--data-dir' || previous == 'cd';
+
+bool _isLegacyExecutable(String command) => p.windows.basenameWithoutExtension(command) == legacyName;
+
+bool _isLegacyTarget(String word) =>
+    word == legacyName || word.endsWith(':$legacyName') || word.endsWith('$legacyName.dart');
+
+/// [path] with only the command name swapped, keeping its directory and extension.
+String _swapName(String path) {
+  final at = path.lastIndexOf(legacyName);
+  return path.replaceRange(at, at + legacyName.length, packageName);
+}
+
+String _swapTarget(String target) => target.contains(':$legacyName') ? '$packageName:$packageName' : _swapName(target);
 
 /// Best-effort package-name extraction from a workspaceRoot path. The
 /// last non-empty path segment is usually the project folder, which on

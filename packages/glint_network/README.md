@@ -51,7 +51,7 @@ An install from git (`dart pub global activate -s git ...`) keeps working; `glin
 > **The flutter_network_mcp names are retired.** A server started with the `flutter_network_mcp` command or any `FLUTTER_NETWORK_MCP_*` variable captures nothing: `network_status` returns what to rename. Your earlier captures are safe.
 
 1. If `glint_network` is not installed yet, run `flutter_network_mcp update`. Your captures and settings carry over.
-2. In your MCP config, rename the `flutter-network` entry to `glint-network` and set its `command` to `glint_network`. `glint_network setup` finds old entries and prints the replacement.
+2. In your MCP config, rename the `flutter-network` entry to `glint-network` and set its `command` to `glint_network`. `glint_network setup` finds old entries and lists what to rename.
 3. Rename any `FLUTTER_NETWORK_MCP_*` variables to `GLINT_NETWORK_*`.
 4. Restart your agent host.
 
