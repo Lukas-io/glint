@@ -245,6 +245,18 @@ class MediaTool extends GlintTool {
           summary: summary, errorKind: GlintErrorKind.invalidArgument, detail: detail, nextSteps: nextSteps);
 
   StructuredResponse _missingTool(MissingHostTool e, String? op) {
+    final lacks = e.lacks;
+    if (lacks != null) {
+      return StructuredResponse.error(
+        summary: 'media ${op ?? ''} needs the $lacks, which the installed ${e.binary} lacks'.replaceAll('  ', ' '),
+        errorKind: GlintErrorKind.unsupportedToolchain,
+        detail: e.toString(),
+        nextSteps: const [
+          'brew install ffmpeg-full, put `brew --prefix ffmpeg-full`/bin first on PATH, restart glint, then retry',
+          'or pass an image or video file as source: it needs no test card',
+        ],
+      );
+    }
     final steps = switch (e.binary) {
       'ffmpeg' || 'ffprobe' => [
           'brew install ffmpeg (ffprobe comes with it), then retry',

@@ -6,9 +6,12 @@ import '../interaction/bounded_process.dart';
 
 /// A host binary the request needs is not installed.
 class MissingHostTool implements Exception {
-  MissingHostTool(this.binary, {this.reason});
+  MissingHostTool(this.binary, {this.reason, this.lacks});
   final String binary;
   final String? reason;
+
+  /// The part an installed [binary] was built without.
+  final String? lacks;
 
   @override
   String toString() => reason ?? '$binary is not installed on the host';

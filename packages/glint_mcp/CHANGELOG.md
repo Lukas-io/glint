@@ -4,6 +4,7 @@ Versions follow semver; before 1.0 a minor bump may break things.
 
 ## [Unreleased]
 
+- Fixes the missing ffmpeg error when only the drawtext filter is missing.
 - Fixes simulator recordings left unplayable when glint exits or a call is cancelled.
 - Fixes a killed glint leaving the simulator recorder running.
 - Fixes typed text showing up in errors, the action log, issue drafts and runner logs.
