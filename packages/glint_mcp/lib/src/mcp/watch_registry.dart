@@ -55,6 +55,7 @@ class _Auto {
   final Set<String> said = {};
   bool http = false;
   int events = 0;
+  int screens = 0;
 }
 
 /// What `watch op:add` registered, and what already fired while it was being armed.
@@ -79,6 +80,9 @@ class WatchRegistry {
 
   static const maxWatches = 20;
   static const maxEventsPerWatch = 200;
+
+  /// Screen text events the automatic watch writes, counted apart so they never use up its error limit.
+  static const maxScreenEvents = 50;
   static const defaultTimeoutMs = 30 * 60 * 1000;
   static const maxTimeoutMs = 6 * 60 * 60 * 1000;
   static const _logGap = Duration(seconds: 1);
@@ -158,14 +162,15 @@ class WatchRegistry {
   void _onAuto(AppSession app, AppAlert alert) {
     final auto = _autos[app];
     if (auto == null || _claimed[alert] == true || alert.group == AlertKind.disconnected) return;
+    final screen = alert.group == AlertKind.screen;
     if (alert.group != AlertKind.terminated) {
-      if (auto.events >= maxEventsPerWatch) return;
-      if (AlertKind.errorKinds.contains(alert.group)) {
+      if (auto.events >= maxEventsPerWatch || (screen && auto.screens >= maxScreenEvents)) return;
+      if (screen || AlertKind.errorKinds.contains(alert.group)) {
         final summary = '${alert.fields['summary'] ?? alert.matched}';
         final key = '${app.news.run}|${AppNews.keyOf(summary, alert.fields['location'] as String?)}';
         if (!auto.said.add(key)) return;
       }
-      auto.events++;
+      screen ? auto.screens++ : auto.events++;
     }
     final full = alert.group != AlertKind.terminated && auto.events >= maxEventsPerWatch;
     _emit({
@@ -177,6 +182,15 @@ class WatchRegistry {
       'device': app.id,
       ...alert.fields,
     });
+    if (screen && auto.screens == maxScreenEvents) {
+      _emit({
+        'watch': autoId,
+        'kind': 'note',
+        'detail': 'no more screen text events after $maxScreenEvents; app errors are still written',
+        'app': app.label,
+        'device': app.id,
+      });
+    }
     if (full) {
       _emit({
         'watch': autoId,

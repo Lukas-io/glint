@@ -5,7 +5,7 @@ import 'flutter_runtime.dart';
 import 'vm_service_runtime.dart';
 
 /// The service extension the agent registers; the version suffix makes a newer glint install its own beside an older one.
-const String kAgentExtension = 'ext.flutter.glintAgent14';
+const String kAgentExtension = 'ext.flutter.glintAgent15';
 
 /// The Flutter library the agent is compiled in: it sees the binding, gestures, focus, editing and `characters`.
 const String _agentLibrary = 'widgets/editable_text.dart';
@@ -483,7 +483,7 @@ const String _source = r'''
     return {'status': 'unknownOp'};
   }
   try {
-    b.registerServiceExtension(name: 'glintAgent14', callback: handle);
+    b.registerServiceExtension(name: 'glintAgent15', callback: handle);
   } catch (e) {
     return 'present ' + DateTime.now().millisecondsSinceEpoch.toString();
   }
@@ -493,7 +493,7 @@ const String _source = r'''
   AppLifecycleListener(onStateChange: (s) => b.postEvent('glint.lifecycle', {'state': s.name}));
   final errorWording = RegExp(r"something went wrong|an error (has )?occurred|unexpected error|failed to load|(couldn.?t|could not) load|unable to connect", caseSensitive: false);
   final errorRaw = RegExp(r"SocketException|Exception:|is not a subtype of");
-  var shownErrors = <String>{};
+  final shownErrors = <String>{};
   var scanEvery = 1000;
   var lastScanAt = 0;
   var scanArmed = false;
@@ -509,19 +509,21 @@ const String _source = r'''
     final box = ro as RenderBox;
     return (box.localToGlobal(Offset.zero) & box.size).overlaps(Offset.zero & (view.physicalSize / view.devicePixelRatio));
   }
-  void scanScreen() {
-    if (covered()) return;
+  var leftover = <MapEntry<Element, String>>[];
+  final seenErrors = <String>{};
+  final waitingErrors = <String, List<String>>{};
+  bool walk(List<MapEntry<Element, String>> stack, Map<String, List<String>> found) {
     final timer = Stopwatch()..start();
-    final found = <String, List<String>>{};
     var nodes = 0;
-    var cut = false;
-    void visit(Element e, String route) {
-      if (cut) return;
+    while (stack.isNotEmpty) {
+      if (nodes >= 3000 || (nodes % 64 == 63 && timer.elapsedMicroseconds > 4000)) return false;
       nodes++;
-      if (nodes > 6000 || (nodes % 64 == 0 && timer.elapsedMicroseconds > 8000)) { cut = true; return; }
-      var here = route;
+      final next = stack.removeLast();
+      final e = next.key;
+      if (!e.mounted) continue;
+      var here = next.value;
       if (e is StatefulElement && e.widget.runtimeType.toString().startsWith('_ModalScope')) {
-        try { here = (e.widget as dynamic).route.settings.name ?? route; } catch (_) {}
+        try { here = (e.widget as dynamic).route.settings.name ?? here; } catch (_) {}
       }
       if (e is RenderObjectElement) {
         final ro = e.renderObject;
@@ -530,17 +532,39 @@ const String _source = r'''
           if (text.length <= 200 && (errorWording.hasMatch(text) || errorRaw.hasMatch(text) || ownPhrases.any(text.toLowerCase().contains)) && onScreen(ro)) found[text.replaceAll(RegExp(r"[0-9]+"), '#')] = [text, here];
         }
       }
-      e.debugVisitOnstageChildren((c) => visit(c, here));
+      e.debugVisitOnstageChildren((c) => stack.add(MapEntry(c, here)));
     }
+    return true;
+  }
+  void scanScreen() {
     final root = b.rootElement;
-    if (root != null) visit(root, '');
-    var posted = 0;
-    for (final entry in found.entries) {
-      if (shownErrors.contains(entry.key) || posted >= 3) continue;
-      posted++;
-      b.postEvent('glint.error', {'source': 'screen', 'summary': entry.value[0], 'route': entry.value[1]});
+    if (covered() || root == null) return;
+    final timer = Stopwatch()..start();
+    final found = <String, List<String>>{};
+    final top = [MapEntry<Element, String>(root, '')];
+    var complete = walk(top, found);
+    if (complete) {
+      leftover = [];
+      seenErrors.clear();
+    } else if (leftover.isEmpty) {
+      leftover = top;
+    } else {
+      complete = walk(leftover, found);
     }
-    shownErrors = cut ? {...shownErrors, ...found.keys} : found.keys.toSet();
+    seenErrors.addAll(found.keys);
+    for (final entry in found.entries) {
+      if (!shownErrors.contains(entry.key)) waitingErrors[entry.key] = entry.value;
+    }
+    if (complete) {
+      shownErrors.retainAll(seenErrors);
+      waitingErrors.removeWhere((key, _) => !seenErrors.contains(key));
+      seenErrors.clear();
+    }
+    for (final key in waitingErrors.keys.take(3).toList()) {
+      final entry = waitingErrors.remove(key)!;
+      shownErrors.add(key);
+      b.postEvent('glint.error', {'source': 'screen', 'summary': entry[0], 'route': entry[1]});
+    }
     final slower = scanEvery * 2 > 8000 ? 8000 : scanEvery * 2;
     scanEvery = timer.elapsedMicroseconds > 4000 ? slower : 1000;
   }
@@ -554,6 +578,7 @@ const String _source = r'''
       if (due > 0) { armScan(due); return; }
       lastScanAt = now;
       try { scanScreen(); } catch (_) {}
+      if (!covered() && (leftover.isNotEmpty || waitingErrors.isNotEmpty)) armScan(scanEvery);
     });
   }
   b.addPersistentFrameCallback((_) => armScan(300));
