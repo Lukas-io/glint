@@ -159,6 +159,8 @@ class AttachTool extends GlintTool {
         response = _disarmObserve(session, response);
       }
       response = await _recording(session, argBool(args, 'record'), response);
+    } else if (response.isError) {
+      response = await _endDeadRecordings(session, response);
     }
     if (response.isError || session.updateNoticeShown) return response;
     final notice = updateNotice();
@@ -939,13 +941,32 @@ class AttachTool extends GlintTool {
     return app.nativeRunnerNote?.startsWith('native reads stay') ?? false ? 'unavailable' : 'starting';
   }
 
+  /// After a failed attach, stops and renders the recordings of apps that are gone.
+  Future<StructuredResponse> _endDeadRecordings(GlintSession session, StructuredResponse response) async {
+    final dead = [
+      for (final app in session.apps)
+        if (!app.isLive && session.runs.isRecording(app.id)) app.id,
+    ];
+    if (dead.isEmpty) return response;
+    final clips = [for (final id in dead) ...await session.runs.interrupt(id)];
+    await session.runs.waitFor(clips);
+    return response.mergeData({
+      'clips': [for (final c in clips) c.toJson()],
+    }).addWarnings([
+      'recording stopped because the app is gone; the next attach starts it again${clips.map((c) => '\n${c.line}').join()}',
+    ]);
+  }
+
   /// Turns flow recording on or off for the attached device; a failure is a warning, never a failed attach.
   Future<StructuredResponse> _recording(GlintSession session, bool? arg, StructuredResponse response) async {
     final id = response.data?['device'];
     final app = id is String ? session.appFor(id) : null;
     if (app == null) return response;
     final runs = session.runs;
-    if (arg == false) runs.declined.add(app.id);
+    if (arg == false) {
+      runs.declined.add(app.id);
+      runs.forget(app.id);
+    }
     if (arg == true) runs.declined.remove(app.id);
     if (arg == false || (app.observeOnly && runs.isRecording(app.id))) {
       final clips = await runs.finish(app.id);
@@ -957,14 +978,17 @@ class AttachTool extends GlintTool {
         }).copyWith(summary: '${response.summary}\nrecording: off${clips.map((c) => '\n${c.line}').join()}');
       }
     }
-    final wanted = arg ?? (runs.isRecording(app.id) || (runs.onByDefault && !runs.declined.contains(app.id)));
+    final wanted = arg ??
+        (runs.isRecording(app.id) ||
+            runs.interrupted.contains(app.id) ||
+            (runs.onByDefault && !runs.declined.contains(app.id)));
     if (!wanted) return response;
     final status = await runs.start(app, name: session.sessions.active?.name);
     final shown = response.mergeData({'recording': status.toJson()});
     if (!status.on) {
       return shown.addWarnings([
         'not recording (${status.errorKind}): ${status.reason}${status.instead == null ? '' : '; ${status.instead}'}',
-      ]);
+      ]).copyWith(nextSteps: [...shown.nextSteps, if (status.instead != null) status.instead!]);
     }
     return shown.copyWith(
       summary: '${response.summary}\nrecording: on, one video per flow in ${_tildePath(status.dir!)}. '

@@ -113,6 +113,12 @@ class RunRecorder {
 
   /// Devices attach turned recording off for, so the environment default leaves them off.
   final Set<String> declined = {};
+
+  /// Devices whose recording stopped because the app went away, so the next attach starts it again.
+  final Set<String> interrupted = {};
+
+  /// Why recording last failed to start, by device.
+  final Map<String, RunStatus> lastFailure = {};
   final List<ClipInfo> clips = [];
   final List<Map<String, Object?>> _telemetry = [];
   Future<void> _renders = Future.value();
@@ -134,6 +140,22 @@ class RunRecorder {
 
   /// Turns recording on for [app]'s device with a first flow called [name]; a failure is returned, never thrown.
   Future<RunStatus> start(AppSession app, {String? name}) async {
+    final status = await _start(app, name: name);
+    if (status.on) {
+      forget(app.id);
+    } else {
+      lastFailure[app.id] = status;
+    }
+    return status;
+  }
+
+  /// Drops what is remembered about [deviceId] once the caller no longer expects it to record.
+  void forget(String deviceId) {
+    interrupted.remove(deviceId);
+    lastFailure.remove(deviceId);
+  }
+
+  Future<RunStatus> _start(AppSession app, {String? name}) async {
     final refused = _refusal(app);
     if (refused != null) return refused;
     final existing = _devices[app.id];
@@ -141,6 +163,8 @@ class RunRecorder {
       existing.app = app;
       return RunStatus.on(existing.dir.path);
     }
+    final device = app.device as IosSimulator;
+    if (await _bridgeRefusal(device.bridgePath) case final unable?) return unable;
     try {
       final dir = Directory('$root/$_run/${_safe(app.id)}')..createSync(recursive: true);
       for (final d in [root, '$root/$_run', dir.path]) {
@@ -160,13 +184,7 @@ class RunRecorder {
         return notStarted(app.id, error);
       }
       rec.watchdog = Timer.periodic(_tick, (_) => _watch(rec));
-      final device = app.device as IosSimulator;
-      return RunStatus.on(
-        dir.path,
-        warning: File(device.bridgePath).existsSync()
-            ? null
-            : 'clips cannot be rendered until glint-iossim is built; raw recordings are kept',
-      );
+      return RunStatus.on(dir.path);
     } on Object catch (e) {
       _devices.remove(app.id);
       return RunStatus.off(
@@ -189,6 +207,26 @@ class RunRecorder {
           errorKind: 'backendToolError',
           instead: 'stop other screen recordings of this simulator, then attach record:true',
         );
+
+  /// Asks the bridge for its `clip` usage, since an older one would record every flow and render none.
+  static Future<RunStatus?> _bridgeRefusal(String bridge) async {
+    String? why;
+    try {
+      final r = await Zone.root.run(
+        () => runBounded(bridge, ['clip'], timeout: const Duration(seconds: 10), phase: 'checking clip rendering'),
+      );
+      if ('${r.stderr}'.contains('unknown command')) why = 'the glint-iossim at $bridge is too old to render clips';
+    } on Object {
+      why = 'there is no runnable glint-iossim at $bridge to render clips';
+    }
+    if (why == null) return null;
+    return RunStatus.off(
+      why,
+      errorKind: 'unsupportedToolchain',
+      instead: 'run `swift build` in glint_mcp/native/ios_sim_bridge (or use a released glint), '
+          'restart glint, then attach record:true',
+    );
+  }
 
   RunStatus? _refusal(AppSession app) {
     if (app.observeOnly) {
@@ -345,14 +383,15 @@ class RunRecorder {
   }
 
   /// Stops recording [deviceId] and renders its last clip; [gone] marks it incomplete because the device went away.
-  Future<List<ClipInfo>> finish(String deviceId, {bool gone = false}) async {
+  Future<List<ClipInfo>> finish(String deviceId, {bool gone = false, String? lost}) async {
     final rec = _devices.remove(deviceId);
     if (rec == null) return const [];
     rec.watchdog?.cancel();
     _finishing.add(rec);
     try {
       return await rec.locked(() async {
-        if (gone) rec.flow.incomplete = 'the device went away while recording';
+        final why = lost ?? (gone ? 'the device went away while recording' : null);
+        if (why != null) rec.flow.incomplete = why;
         await _endSegment(rec);
         final clip = _finishFlow(rec);
         return [if (clip != null) clip];
@@ -362,6 +401,13 @@ class RunRecorder {
     } finally {
       _finishing.remove(rec);
     }
+  }
+
+  /// Ends the recording of an app that is gone and could not be attached again.
+  Future<List<ClipInfo>> interrupt(String deviceId) async {
+    if (!isRecording(deviceId)) return const [];
+    interrupted.add(deviceId);
+    return finish(deviceId, lost: 'the app went away while recording');
   }
 
   /// Stops the recording of [deviceId] so something else can record the display.
@@ -564,15 +610,13 @@ class RunRecorder {
       rec.feed = feed;
       rec.errorSeq = 0;
     }
-    final errors = feed.all.where(
-      (e) => e.seq > rec.errorSeq && e.library != 'screen' && !e.lastSeen.isBefore(rec.flow.startedAt),
-    );
+    final errors = feed.all.where((e) => e.seq > rec.errorSeq && !e.lastSeen.isBefore(rec.flow.startedAt));
     for (final e in errors) {
       _add(
         rec,
         RunEvent(
           at: e.lastSeen,
-          kind: RunEventKind.error,
+          kind: e.library == 'screen' ? RunEventKind.screenText : RunEventKind.error,
           text: maskTyped(redactSecrets(e.line), rec.typed),
         ),
       );

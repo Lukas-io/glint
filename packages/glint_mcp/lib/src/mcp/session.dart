@@ -261,7 +261,7 @@ class GlintSession {
         CallProgress.checkAlive();
       }
     } on Object {
-      if (existing != null) await runs.finish(device.id);
+      if (existing != null) await runs.interrupt(device.id);
       rethrow;
     }
     _retainedLogs.remove(retained);
@@ -302,6 +302,7 @@ class GlintSession {
     final target = deviceId != null ? _pool[deviceId] : _active;
     if (target == null) return const [];
     final clips = await runs.finish(target.id, gone: gone);
+    runs.forget(target.id);
     if (!gone) await runs.waitFor(clips);
     await _drop(target);
     await ProcessRegistry.instance.stopDevice(target.id);

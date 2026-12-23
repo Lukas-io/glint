@@ -2,7 +2,7 @@ import '../../../observability.dart' show redactSecrets;
 import 'clip_plan.dart';
 
 /// What a timeline line is: a change to the app, a wait, a read, an app error, or time that was not recorded.
-enum RunEventKind { action, wait, call, error, gap }
+enum RunEventKind { action, wait, call, error, gap, screenText }
 
 /// One thing that happened during a flow; never holds typed text or reply summaries.
 class RunEvent {
@@ -42,7 +42,7 @@ class RunEvent {
     return switch (kind) {
       RunEventKind.action => (at, end),
       RunEventKind.wait => (end, end),
-      RunEventKind.error => (at, at),
+      RunEventKind.error || RunEventKind.screenText => (at, at),
       RunEventKind.call || RunEventKind.gap => null,
     };
   }
@@ -142,6 +142,10 @@ String runMarkdown({
     for (final e in events)
       if (e.kind == RunEventKind.error) '- ${stamp(e.at)} ${e.text}',
   ];
+  final screenTexts = [
+    for (final e in events)
+      if (e.kind == RunEventKind.screenText) '- ${stamp(e.at)} ${e.text}',
+  ];
   final gaps = [
     for (final e in events)
       if (e.kind == RunEventKind.gap) '- ${e.text}',
@@ -160,6 +164,7 @@ String runMarkdown({
     '',
     '## Errors',
     ...errors.isEmpty ? ['none'] : errors,
+    if (screenTexts.isNotEmpty) ...['', '## Error text on screen', ...screenTexts],
     if (clip != null && clip.cuts.isNotEmpty) ...[
       '',
       '## Cuts',

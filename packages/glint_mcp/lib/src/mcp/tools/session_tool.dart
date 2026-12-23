@@ -121,9 +121,14 @@ class SessionTool extends GlintTool {
         final device = session.active?.device;
         final recording = session.runs.recordingAny;
         final failed = flow.error;
+        final id = session.active?.id;
+        final refused = recording || id == null ? null : session.runs.lastFailure[id];
         return StructuredResponse(
           summary: [
-            if (!recording && (device == null || device is IosSimulator))
+            if (refused != null)
+              'opened flow "$name"; not recording (${refused.errorKind}): ${refused.reason}'
+                  '${refused.instead == null ? '' : '; ${refused.instead}'}'
+            else if (!recording && (device == null || device is IosSimulator))
               'opened flow "$name"; recording is off: attach record:true (the flow keeps this name)'
             else
               'opened flow "$name" (id=${s.id}) at seq=$seq',
@@ -133,9 +138,13 @@ class SessionTool extends GlintTool {
                   : 'not recording this flow yet: $failed; glint tries again before the next action',
             ..._clipLines(flow.clips),
           ].join('\n'),
-          warnings: [if (failed != null) 'this flow is not being recorded yet: $failed'],
+          warnings: [
+            if (failed != null) 'this flow is not being recorded yet: $failed',
+            if (refused != null) 'this flow is not being recorded: ${refused.reason}',
+          ],
           data: {
             'session': s.toJson(),
+            if (refused != null) 'recording': refused.toJson(),
             if (failed != null) 'recording': RunRecorder.notStarted(session.active?.id ?? '', failed).toJson(),
             if (flow.clips.isNotEmpty) 'clips': [for (final c in flow.clips) c.toJson()],
           },
