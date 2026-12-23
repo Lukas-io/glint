@@ -4,6 +4,8 @@ Versions follow semver; before 1.0 a minor bump may break things.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-23
+
 - Adds `network_mock` and `network_unmock` to fail, delay or answer one endpoint in a debug app.
 - Changes the size cap to give bodies, logs and request data their own share. (#340)
 - Changes storage to keep each distinct body once, so the cap holds far more history. (#340)
