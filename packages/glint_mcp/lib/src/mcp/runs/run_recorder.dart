@@ -145,14 +145,6 @@ class RunRecorder {
         );
       }
       await _prune();
-      final free = await _freeBytes(dir.path);
-      if (free != null && free < minFreeBytes) {
-        return RunStatus.off(
-          'only ${(free / (1 << 30)).toStringAsFixed(1)} GB free; recording needs 5 GB',
-          errorKind: 'backendToolError',
-          instead: 'free disk space, then attach record:true',
-        );
-      }
       final rec = _DeviceRecorder(app, dir);
       _devices[app.id] = rec;
       final error = await rec.locked(() => _startSegment(rec));
@@ -414,6 +406,10 @@ class RunRecorder {
   Future<String?> _startSegment(_DeviceRecorder rec, {String? note}) async {
     if (_exiting) return 'glint is exiting';
     if (_refusal(rec.app) case final refused?) return refused.reason;
+    final free = await _freeBytes(rec.dir.path);
+    if (free != null && free < minFreeBytes) {
+      return 'only ${(free / (1 << 30)).toStringAsFixed(1)} GB free; recording needs 5 GB';
+    }
     final path = '${rec.dir.path}/.raw-${DateTime.now().microsecondsSinceEpoch}.mp4';
     try {
       final recording = await Zone.root.run(
