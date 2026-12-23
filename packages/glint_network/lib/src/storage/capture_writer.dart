@@ -415,7 +415,7 @@ class CaptureWriter {
         _dao.bumpBodyFetchAttempt(sid, entry.vmId);
       }
     } catch (_) {
-      if (!entry.isComplete) _dao.bumpBodyFetchAttempt(sid, entry.vmId);
+      _dao.bumpBodyFetchAttempt(sid, entry.vmId);
     }
   }
 
