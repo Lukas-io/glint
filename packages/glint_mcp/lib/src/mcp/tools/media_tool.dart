@@ -573,6 +573,17 @@ class MediaTool extends GlintTool {
         nextSteps: const ['attach again with config iosNativeRunner true, open the picker again, then pick'],
       );
     }
+    if (reader is OcrNativeReader) {
+      return StructuredResponse.error(
+        summary: 'pick cannot see the photo picker on an iPhone',
+        errorKind: GlintErrorKind.unsupportedBackendAction,
+        detail: 'glint reads the phone screen as lines of text, and photos carry none',
+        nextSteps: const [
+          'get_scene, then tap text:"<album or button>" for anything labelled',
+          'tap a photo by x,y read off `device op:screenshot`',
+        ],
+      );
+    }
     await app.refreshSceneMode();
     final surface = app.nativeSurfaceName;
     final cells = surface == null ? const <PickerCell>[] : pickerCells((await reader.readSnapshot()).root.children);

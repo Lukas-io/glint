@@ -4,6 +4,8 @@ Versions follow semver; before 1.0 a minor bump may break things.
 
 ## [Unreleased]
 
+- Fixes device mode on iPhone: idle phones are woken and `get_scene` reads their screen. (#353)
+- Fixes a failed `attach launch:` not saying it stopped the app that was running.
 - Fixes the missing ffmpeg error when only the drawtext filter is missing.
 - Fixes `tap` and `type` reporting "not delivered" when the app's own handler throws.
 - Fixes calls saying "connection lost" or "no first frame" after the app has exited.

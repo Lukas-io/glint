@@ -1,3 +1,4 @@
+import '../interaction/ocr.dart' show OcrPreparing;
 import 'native_scene_reader.dart';
 import 'scene_node.dart';
 import 'scene_reader.dart';
@@ -34,6 +35,8 @@ class OcrNativeReader extends NativeReader {
     final List<RecognisedLine> lines;
     try {
       lines = await recognize(path);
+    } on OcrPreparing {
+      rethrow;
     } on Object catch (e) {
       lastReadProblem = 'text recognition failed: $e';
       return _sentinel();

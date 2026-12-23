@@ -2,10 +2,22 @@ import AppKit
 import Foundation
 import Vision
 
+func sample() -> NSImage {
+    NSImage(size: NSSize(width: 600, height: 200), flipped: false) { frame in
+        NSColor.white.setFill()
+        frame.fill()
+        ("Allow glint 123" as NSString).draw(at: NSPoint(x: 40, y: 80), withAttributes: [
+            .font: NSFont.systemFont(ofSize: 48), .foregroundColor: NSColor.black,
+        ])
+        return true
+    }
+}
+
 guard CommandLine.arguments.count > 1,
-      let image = NSImage(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])),
+      let image = CommandLine.arguments[1] == "--warm"
+          ? sample() : NSImage(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])),
       let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-    FileHandle.standardError.write("usage: glint-ocr <image>\n".data(using: .utf8)!)
+    FileHandle.standardError.write("usage: glint-ocr <image> | --warm\n".data(using: .utf8)!)
     exit(2)
 }
 let request = VNRecognizeTextRequest()

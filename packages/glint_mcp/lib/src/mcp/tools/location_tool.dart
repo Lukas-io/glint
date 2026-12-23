@@ -12,6 +12,7 @@ import '../../location/location_player.dart';
 import '../../location/location_prompt.dart';
 import '../../media/gallery.dart' show MediaDevice;
 import '../../media/permissions.dart' show PermissionRefused, PermissionUnsupported;
+import '../../perception/ocr_native_reader.dart';
 import '../../perception/runner_native_reader.dart';
 import '../envelope.dart';
 import '../session.dart';
@@ -509,6 +510,14 @@ class LocationTool extends GlintTool {
           'attach again with config iosNativeRunner true, then answer',
           'or set it without a prompt: `location op:permission`'
         ],
+      );
+    }
+    if (reader is OcrNativeReader) {
+      return StructuredResponse.error(
+        summary: 'location answer cannot tell which prompt an iPhone shows',
+        errorKind: GlintErrorKind.unsupportedBackendAction,
+        detail: 'glint reads the phone screen as lines of text, without knowing where a system prompt starts',
+        nextSteps: const ['get_scene, then tap text:"<the button the prompt offers>"'],
       );
     }
     await active.refreshSceneMode();

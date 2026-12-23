@@ -14,6 +14,7 @@ class BootedDevice {
     required this.name,
     this.osVersion,
     this.physical = false,
+    this.idle = false,
   });
 
   /// ios → simulator UDID; android → adb serial.
@@ -27,12 +28,16 @@ class BootedDevice {
   /// A real phone rather than a simulator or emulator.
   final bool physical;
 
+  /// A paired phone whose tunnel to this Mac is closed until something wakes it.
+  final bool idle;
+
   Map<String, Object?> toJson() => {
         'platform': platform.name,
         'id': id,
         'name': name,
         if (osVersion != null) 'osVersion': osVersion,
         if (physical) 'physical': true,
+        if (idle) 'needsWake': true,
       };
 }
 
@@ -107,12 +112,31 @@ class RunningApp {
 
 /// Running Flutter VM URIs + booted devices. Uncorrelated by design — a 127.0.0.1 URI carries no device identity; `attach` pairs them later.
 class DiscoveryResult {
-  const DiscoveryResult({required this.vmUris, required this.devices});
+  const DiscoveryResult({required this.vmUris, required this.devices, this.phones = const []});
 
   final List<Uri> vmUris;
   final List<BootedDevice> devices;
 
+  /// Every physical iPhone `devicectl` knows, usable or not.
+  final List<KnownPhone> phones;
+
   List<BootedDevice> devicesFor(DevicePlatform p) => devices.where((d) => d.platform == p).toList();
+
+  /// [devices] and the idle phones, which are offered but never picked for the agent.
+  List<BootedDevice> get choices => [
+        ...devices,
+        for (final p in phones)
+          if (p.idle) p.toDevice()
+      ];
+
+  String? phoneOsVersion(String udid) => phones.where((p) => p.udid == udid).firstOrNull?.osVersion;
+
+  /// The UDID of the phone [query] names by UDID, CoreDevice identifier or device name, unless a booted device has that id.
+  String? phoneUdid(String? query) {
+    if (query == null || devices.any((d) => !d.physical && d.id == query)) return null;
+    final hits = phones.where((p) => p.isNamed(query)).toList();
+    return hits.length == 1 ? hits.single.udid : null;
+  }
 }
 
 /// Where `adb` lives: [explicit] first, then PATH, then the usual SDK homes
@@ -180,7 +204,12 @@ class DeviceDiscovery {
 
   Future<bool> isDevicePresent(String deviceId, DevicePlatform platform) async {
     final devices = platform == DevicePlatform.ios
-        ? [...await _bootedIosSims(), if (isPhysicalIosUdid(deviceId)) ...await _connectedIPhones()]
+        ? [
+            ...await _bootedIosSims(),
+            if (isPhysicalIosUdid(deviceId))
+              for (final p in await _iPhones())
+                if (p.connected || p.idle) p.toDevice()
+          ]
         : await _adbDevices();
     return devices.any((d) => d.id == deviceId);
   }
@@ -249,9 +278,14 @@ class DeviceDiscovery {
   Future<DiscoveryResult> scan() async {
     final vmUris = await _scanVmUris();
     final ios = await _bootedIosSims();
-    final phones = await _connectedIPhones();
+    final phones = await _iPhones();
     final android = await _adbDevices();
-    return DiscoveryResult(vmUris: vmUris, devices: [...ios, ...phones, ...android]);
+    return DiscoveryResult(vmUris: vmUris, phones: phones, devices: [
+      ...ios,
+      for (final p in phones)
+        if (p.connected) p.toDevice(),
+      ...android
+    ]);
   }
 
   // ── running Flutter VM service URIs ──────────────────────────────────────
@@ -291,14 +325,13 @@ class DeviceDiscovery {
   }
 
   // ── booted iOS simulators ────────────────────────────────────────────────
-  /// Paired iPhones connected now (USB or network), from `devicectl`.
-  Future<List<BootedDevice>> _connectedIPhones() async {
+  Future<List<KnownPhone>> _iPhones() async {
     final out = File('${Directory.systemTemp.path}/glint-devicectl-$pid.json');
     try {
       final res = await runBounded('xcrun', ['devicectl', 'list', 'devices', '-q', '-j', out.path],
           timeout: const Duration(seconds: 15), phase: 'devicectl list devices');
       if (res.exitCode != 0 || !out.existsSync()) return const [];
-      return parseConnectedIPhones(out.readAsStringSync());
+      return parseIPhones(out.readAsStringSync());
     } on Object {
       return const [];
     } finally {
@@ -675,8 +708,48 @@ List<RunningApp> collapseSameApp(List<RunningApp> apps) {
 /// A physical iPhone's UDID (`00008130-000C59A60261001C`), as opposed to a simulator's 36-character one.
 bool isPhysicalIosUdid(String id) => RegExp(r'^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}$').hasMatch(id);
 
-/// The paired, connected physical iOS devices in a `devicectl list devices -j` file.
-List<BootedDevice> parseConnectedIPhones(String json) {
+/// A physical iPhone as `devicectl list devices` reports it.
+class KnownPhone {
+  const KnownPhone({
+    required this.udid,
+    required this.name,
+    this.identifier,
+    this.osVersion,
+    this.paired = false,
+    this.tunnel,
+  });
+
+  final String udid;
+  final String name;
+
+  /// CoreDevice's own id, which looks like a simulator UDID.
+  final String? identifier;
+  final String? osVersion;
+  final bool paired;
+
+  /// `connected`, `disconnected` (idle) or `unavailable`.
+  final String? tunnel;
+
+  bool get connected => paired && tunnel == 'connected';
+  bool get idle => paired && tunnel == 'disconnected';
+
+  bool isNamed(String query) {
+    final q = query.toLowerCase();
+    return udid.toLowerCase() == q || identifier?.toLowerCase() == q || name.toLowerCase() == q;
+  }
+
+  BootedDevice toDevice() => BootedDevice(
+        platform: DevicePlatform.ios,
+        id: udid,
+        name: name,
+        osVersion: osVersion,
+        physical: true,
+        idle: idle,
+      );
+}
+
+/// The physical iOS devices in a `devicectl list devices -j` file.
+List<KnownPhone> parseIPhones(String json) {
   final Object? root;
   try {
     root = jsonDecode(json);
@@ -688,17 +761,16 @@ List<BootedDevice> parseConnectedIPhones(String json) {
   if (devices is! List) return const [];
   return [
     for (final d in devices.whereType<Map>())
-      if ((d['hardwareProperties'] as Map?)?['reality'] == 'physical' &&
+      if ((d['hardwareProperties'] as Map?)?['reality'] != 'simulated' &&
           (d['hardwareProperties'] as Map?)?['platform'] == 'iOS' &&
-          (d['connectionProperties'] as Map?)?['pairingState'] == 'paired' &&
-          (d['connectionProperties'] as Map?)?['tunnelState'] == 'connected' &&
           (d['hardwareProperties'] as Map?)?['udid'] is String)
-        BootedDevice(
-          platform: DevicePlatform.ios,
-          id: (d['hardwareProperties'] as Map)['udid'] as String,
+        KnownPhone(
+          udid: (d['hardwareProperties'] as Map)['udid'] as String,
+          identifier: d['identifier'] as String?,
           name: ((d['deviceProperties'] as Map?)?['name'] as String?) ?? 'iPhone',
           osVersion: _iosVersion((d['deviceProperties'] as Map?)?['osVersionNumber']),
-          physical: true,
+          paired: (d['connectionProperties'] as Map?)?['pairingState'] == 'paired',
+          tunnel: (d['connectionProperties'] as Map?)?['tunnelState'] as String?,
         ),
   ];
 }

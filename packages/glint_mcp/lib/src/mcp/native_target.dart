@@ -35,6 +35,21 @@ Future<({NativeHit? hit, StructuredResponse? error})?> resolveNativeTarget(Glint
       ...nodes.where((n) => !exact(n) && part(n) && !enabled(n)),
     ].firstOrNull;
   }
+  if (found == null && scene.root.glintId == '_native_surface' && reader is OcrNativeReader) {
+    return (
+      hit: null,
+      error: StructuredResponse.error(
+        summary: 'glint could not read the iPhone screen, so it cannot find '
+            '${glintId != null ? 'node $glintId' : '"$text"'} on it',
+        errorKind: GlintErrorKind.targetNotFound,
+        detail: reader.lastReadProblem ?? 'text recognition returned nothing readable',
+        nextSteps: const [
+          'unlock the iPhone, keep its screen on, then retry',
+          'take a `device op:screenshot` and tap by x,y',
+        ],
+      ),
+    );
+  }
   if (found == null && scene.root.glintId == '_native_surface') {
     final note = session.active?.nativeRunnerNote;
     final runner = reader is RunnerNativeReader;

@@ -244,7 +244,7 @@ class AttachTool extends GlintTool {
         data: {
           'dryRun': true,
           'apps': [for (final u in scan.vmUris) u.toString()],
-          'devices': [for (final d in scan.devices) d.toJson()],
+          'devices': [for (final d in scan.choices) d.toJson()],
           if (idleAvds.isNotEmpty) 'avds': idleAvds,
           'history': [for (final r in session.attachHistory.load()) r.toJson()],
         },
@@ -254,6 +254,9 @@ class AttachTool extends GlintTool {
     // Progress sink for slow work (boot, flutter run) — emits a phase every 15s
     // when the client supplied a progress token.
     final onProgress = _progressSink(session, request);
+
+    final phoneUdid = scan.phoneUdid(args['device'] as String?);
+    if (phoneUdid != null) args = {...args, 'device': phoneUdid};
 
     final vmUriArg = args['vmUri'] as String?;
     final launchPath = (args['launch'] as String?)?.trim();
@@ -335,6 +338,10 @@ class AttachTool extends GlintTool {
           (mode == null || mode == 'auto' || (mode == 'device') == pooled.deviceMode)) {
         final change = _backendChange(pooled, args);
         if (change == null) {
+          if (pooled.deviceMode && pooled.device is IosDevice) {
+            final woken = await _wakePhone(pooled.device.id, _progressSink(session, request));
+            if (woken.error != null) return woken.error!;
+          }
           session.activate(pooled);
           return _switched(session, pooled, returnScene: returnScene);
         }
@@ -413,7 +420,8 @@ class AttachTool extends GlintTool {
           platform: platform,
           notes: launchNotes,
           signingTeam: args['signingTeam'] as String?,
-          onProgress: onProgress);
+          onProgress: onProgress,
+          osVersion: scan.phoneOsVersion(deviceArg));
       if (r.error != null) return r.error!;
       vmUri = r.vmUri!;
       launchedDeviceId = deviceArg;
@@ -516,7 +524,7 @@ class AttachTool extends GlintTool {
       }
 
       BootedDevice? info;
-      for (final d in scan.devices) {
+      for (final d in scan.choices) {
         if (d.id == deviceId) {
           info = d;
           break;
@@ -588,6 +596,7 @@ class AttachTool extends GlintTool {
               nextSteps: const ['on a physical iPhone pick where gestures go with input: auto | app | device'],
             );
           }
+          unawaited(warmUpOcr());
           final route = requestedRoute ?? (iosInput == 'dtuhid' ? InputRoute.device : InputRoute.auto);
           device = IosDevice(
               udid: deviceId, logicalWidth: vp.w, logicalHeight: vp.h, devicePixelRatio: vp.dpr, route: route);
@@ -663,7 +672,9 @@ class AttachTool extends GlintTool {
       final caps = session.backend.capabilities;
       final ui = await session.uiState();
       var lifecycle = await session.lifecycleState();
-      final simStatus = platform == DevicePlatform.ios ? await const SimControl().status(deviceId) : null;
+      final simStatus = platform == DevicePlatform.ios && !isPhysicalIosUdid(deviceId)
+          ? await const SimControl().status(deviceId)
+          : null;
       var covered = lifecycle != null && lifecycle != 'resumed';
       NativeSurface? surface;
       if (covered) {
@@ -1097,6 +1108,8 @@ class AttachTool extends GlintTool {
         else if (covered)
           'call `get_scene` to read what is over the app, then tap its buttons by text',
         if (!returnScene && !app.deviceMode && !covered) 'call `get_scene` to read the current screen',
+        if (app.deviceMode && (session.nativeReader is RunnerNativeReader || session.nativeReader is OcrNativeReader))
+          'call `get_scene` to read the screen and any prompt; tap its items by text or glintId',
         if (app.deviceMode) 'call `device op:screenshot` to see the screen',
       ],
       data: {
@@ -1175,7 +1188,10 @@ class AttachTool extends GlintTool {
     final android = scan.devicesFor(DevicePlatform.android);
     final discovery = DeviceDiscovery(adbPath: adbPath);
     final (lockedOrNull, front, simulatorApp, vm) = await (
-      Future.wait([for (final d in ios) const SimControl().isLocked(d.id).then((l) => l == true ? d : null)]),
+      Future.wait([
+        for (final d in ios)
+          if (!d.physical) const SimControl().isLocked(d.id).then((l) => l == true ? d : null)
+      ]),
       android.length == 1 ? discovery.foregroundPackage(android.single.id) : Future<String?>.value(null),
       ios.isEmpty
           ? Future<AppDeviceLink?>.value(null)
@@ -1293,6 +1309,10 @@ class AttachTool extends GlintTool {
           break;
         }
       }
+      if (target == null && isPhysicalIosUdid(deviceArg)) {
+        target = scan.phones.where((p) => p.udid == deviceArg).firstOrNull?.toDevice() ??
+            BootedDevice(platform: DevicePlatform.ios, id: deviceArg, name: 'iPhone', physical: true);
+      }
       if (target == null) {
         final p = _platformFromArg(platformArg);
         if (p == null) {
@@ -1321,6 +1341,10 @@ class AttachTool extends GlintTool {
     } else {
       final platform = _platformFromArg(platformArg);
       final candidates = platform != null ? scan.devicesFor(platform) : scan.devices;
+      if (candidates.isEmpty && platform != DevicePlatform.android && scan.choices.any((d) => d.idle)) {
+        return _selection(
+            'no booted device; a paired iPhone is idle, so re-call attach with its device to wake it', scan);
+      }
       if (candidates.isEmpty) {
         return StructuredResponse.error(
           summary: 'no booted device to attach to',
@@ -1335,6 +1359,13 @@ class AttachTool extends GlintTool {
         );
       }
       target = candidates.single;
+    }
+
+    String? transport;
+    if (target.platform == DevicePlatform.ios && target.physical) {
+      final woken = await _wakePhone(target.id, onProgress);
+      if (woken.error != null) return woken.error!;
+      transport = woken.transport;
     }
 
     // Size the device from a screenshot — also the coordinate reference.
@@ -1371,7 +1402,7 @@ class AttachTool extends GlintTool {
             ],
           );
         }
-        final (missing, transport) = await (_deviceHidMissing(onProgress), phoneTransport(target.id)).wait;
+        final missing = await _deviceHidMissing(onProgress);
         if (transport == 'localNetwork') {
           warnings.add(
               'the iPhone is on Wi-Fi only: screenshots and `device op:status` work, but touches, keys and buttons need the cable');
@@ -1384,6 +1415,7 @@ class AttachTool extends GlintTool {
             nextSteps: DeviceHidFailure.missing.nextSteps,
           );
         }
+        unawaited(warmUpOcr());
         device = IosDevice(
           udid: target.id,
           logicalWidth: shot.width!.toDouble(),
@@ -1475,10 +1507,11 @@ class AttachTool extends GlintTool {
       });
       if (note != null) warnings.add(note);
     }
-    final nativeRead = bound.nativeReader is RunnerNativeReader;
+    final nativeRead = bound.nativeReader is RunnerNativeReader || bound.nativeReader is OcrNativeReader;
 
     final caps = session.backend.capabilities;
-    final simStatus = target.platform == DevicePlatform.ios ? await const SimControl().status(target.id) : null;
+    final simStatus =
+        target.platform == DevicePlatform.ios && !target.physical ? await const SimControl().status(target.id) : null;
     bound.deviceName = simStatus?.name ?? target.name;
     bound.osVersion = simStatus?.osVersion ?? target.osVersion;
 
@@ -1488,7 +1521,8 @@ class AttachTool extends GlintTool {
           '${device.abilities.line == null ? '' : '\nnot on this device: ${device.abilities.line}'}',
       warnings: warnings,
       nextSteps: [
-        if (nativeRead) 'call `get_scene` to read the screen and any system alert; tap its items by text or glintId',
+        if (nativeRead)
+          'call `get_scene` to read the screen, native apps and permission prompts included; tap its items by text or glintId',
         'call `device op:screenshot` to see the screen',
         if (observe)
           'observing only: tap, swipe and the rest are refused; attach again without observe to drive the device'
@@ -1517,6 +1551,28 @@ class AttachTool extends GlintTool {
         if (screen != null) 'screen': screen,
         if (toolchain != null) 'toolchain': toolchain.toJson(),
       },
+    );
+  }
+
+  static const _firstTunnelIos = 17;
+
+  /// Wakes an idle iPhone; the transport it answered on, or the reply saying why it cannot be driven.
+  Future<({String? transport, String? why, StructuredResponse? error})> _wakePhone(
+      String udid, void Function(int, String?)? onProgress) async {
+    onProgress?.call(0, 'waking the iPhone $udid');
+    final woken = await wakePhone(udid);
+    final problem = woken.problem;
+    return (
+      transport: woken.transport,
+      why: problem?.detail,
+      error: problem == null
+          ? null
+          : StructuredResponse.error(
+              summary: 'the iPhone $udid cannot be driven',
+              errorKind: GlintErrorKind.deviceNotConnected,
+              detail: problem.detail,
+              nextSteps: problem.nextSteps,
+            ),
     );
   }
 
@@ -1667,12 +1723,13 @@ class AttachTool extends GlintTool {
     return [
       'apps (${scan.vmUris.length}):',
       for (final u in scan.vmUris) '  $u',
-      'devices (${scan.devices.length}):',
-      for (final d in scan.devices)
+      'devices (${scan.choices.length}):',
+      for (final d in scan.choices)
         '  ${d.id}  (${[
           d.name,
           if (d.osVersion != null) d.osVersion!,
           d.platform.name,
+          if (d.idle) 'idle, attach wakes it',
           if (deviceClaims.heldByOther(d.id) case final c?) 'driven by ${c.describe}',
         ].join(", ")})',
       if (idleAvds.isNotEmpty) 'AVDs not running (attach device:"<name>" boots one): ${idleAvds.join(', ')}',
@@ -1695,6 +1752,7 @@ class AttachTool extends GlintTool {
     required List<String> notes,
     String? signingTeam,
     void Function(int, String?)? onProgress,
+    String? osVersion,
   }) async {
     const launcher = AppLauncher();
     final phone = platform == DevicePlatform.ios && isPhysicalIosUdid(deviceId);
@@ -1717,6 +1775,14 @@ class AttachTool extends GlintTool {
             for (final r in busy) {'pid': r.pid, 'dir': r.dir}
           ]
         }));
+      }
+      final major = int.tryParse(RegExp(r'\d+').firstMatch(osVersion ?? '')?.group(0) ?? '');
+      if (major == null || major >= _firstTunnelIos) {
+        final woken = await _wakePhone(deviceId, onProgress);
+        if (woken.error case final error?) {
+          if (major != null) return failed(error);
+          notes.add('could not check the iPhone before launching (${woken.why})');
+        }
       }
       onProgress?.call(0, 'choosing a signing team for $deviceId');
       try {
@@ -1744,6 +1810,7 @@ class AttachTool extends GlintTool {
       }
     }
     onProgress?.call(0, 'running flutter run');
+    if (phone) unawaited(warmUpOcr());
     final replaced = session.appFor(deviceId);
     replaced?.expectExit();
     var launched = false;
@@ -1897,7 +1964,7 @@ class AttachTool extends GlintTool {
 
     final launcher = InstalledAppLauncher(adbPath: adbResolved ?? 'adb');
     if (platform == DevicePlatform.ios) {
-      if (!await launcher.isSimulator(deviceId)) {
+      if (isPhysicalIosUdid(deviceId) || !await launcher.isSimulator(deviceId)) {
         return failed(
           '$deviceId is a physical iOS device, which cannot reopen a debug build',
           GlintErrorKind.invalidArgument,
@@ -2078,7 +2145,8 @@ class AttachTool extends GlintTool {
         platform: platform,
         notes: notes,
         signingTeam: signingTeam,
-        onProgress: onProgress);
+        onProgress: onProgress,
+        osVersion: scan.phoneOsVersion(deviceId));
   }
 
   String? _inputOf(DeviceTarget device) => switch (device) {
@@ -2170,7 +2238,7 @@ class AttachTool extends GlintTool {
     final history = session.attachHistory.load();
     final launchable = history.where((r) => r.launchable && !r.projectGone).toList();
 
-    if (launchable.isEmpty && scan.devices.isEmpty) {
+    if (launchable.isEmpty && scan.choices.isEmpty) {
       return StructuredResponse.error(
         summary: prefix ?? 'no app running, and nothing in history to start',
         errorKind: GlintErrorKind.targetNotFound,
@@ -2190,12 +2258,19 @@ class AttachTool extends GlintTool {
         for (final r in launchable.take(5))
           'attach device:"${r.deviceId}"  → ${r.label} · '
               '${r.deviceName ?? r.platform} · ${_ago(r.lastSeen)}',
-        for (final d in scan.devices) 'attach mode:"device" device:"${d.id}"  (${d.name}) — drive the sim, no app',
+        for (final d in scan.choices)
+          'attach mode:"device" device:"${d.id}"  (${d.name}${d.idle ? ', idle: attach wakes it' : ''}) · '
+              'drive the ${d.physical ? 'phone' : 'sim'}, no app',
       ],
       data: {
         'nothingRunning': true,
         'previousLaunches': [for (final r in launchable.take(10)) r.toJson()],
         'bootedDevices': [for (final d in scan.devices) d.toJson()],
+        if (scan.choices.any((d) => d.idle))
+          'idlePhones': [
+            for (final d in scan.choices)
+              if (d.idle) d.toJson()
+          ],
       },
     );
   }
@@ -2264,13 +2339,14 @@ class AttachTool extends GlintTool {
         if (running == null)
           for (final u in d.vmUris) 'vmUri: "$u"',
         if (onDevice == null)
-          for (final dev in d.devices) 'device: "${dev.id}"  (${dev.name}, ${dev.platform.name})',
+          for (final dev in d.choices)
+            'device: "${dev.id}"  (${dev.name}, ${dev.platform.name}${dev.idle ? ', idle: attach wakes it' : ''})',
         for (final a in pooled) 'already attached: app:"${a.label}" on ${a.deviceName ?? a.id}',
       ],
       data: {
         'needsSelection': true,
         'apps': running != null ? [for (final r in running) r.toJson()] : [for (final u in d.vmUris) u.toString()],
-        'devices': [for (final dev in d.devices) dev.toJson()],
+        'devices': [for (final dev in d.choices) dev.toJson()],
         if (session != null) 'attached': session.appsJson(),
       },
     );
