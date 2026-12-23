@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:io' as io;
 
-import 'package:path/path.dart' as p;
-
 import '../util/network_env.dart';
+import 'install_store.dart';
 import 'launch_origin.dart';
+import 'self_install.dart';
 
 const String _handedOffEnv = 'GLINT_NETWORK_SQLITE_HANDOFF';
 
@@ -49,12 +49,19 @@ Future<List<String>> _commandWithSqlite() async {
   io.stderr.writeln('glint_network: no system SQLite found; building a native server first (needs network once).');
   final build = await io.Process.start(
     io.Platform.resolvedExecutable,
-    [...packageArguments(), script, 'install'],
+    [
+      ...packageArguments(),
+      script,
+      'install',
+      '--if-needed',
+      if (selfInstallBlocker() != null) '--keep-launcher',
+    ],
   );
   await Future.wait(
       [build.stdout.listen(io.stderr.add).asFuture<void>(), build.stderr.listen(io.stderr.add).asFuture<void>()]);
   final code = await build.exitCode;
   if (code != 0) throw StateError('the native build exited $code');
-  final suffix = io.Platform.isWindows ? '.exe' : '';
-  return [p.join(cache, 'bin', '.glint_network_aot', 'bundle', 'bin', 'glint_network$suffix')];
+  final executable = InstallStore(cache).readState()?.executable;
+  if (executable == null) throw StateError('the native build recorded no executable');
+  return [executable];
 }
