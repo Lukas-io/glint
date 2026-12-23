@@ -1,10 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'flutter_runtime.dart';
 import 'vm_service_runtime.dart';
 
 /// The service extension the agent registers; the version suffix makes a newer glint install its own beside an older one.
-const String kAgentExtension = 'ext.flutter.glintAgent13';
+const String kAgentExtension = 'ext.flutter.glintAgent14';
 
 /// The Flutter library the agent is compiled in: it sees the binding, gestures, focus, editing and `characters`.
 const String _agentLibrary = 'widgets/editable_text.dart';
@@ -14,6 +15,21 @@ const String kAgentLifecycleEvent = 'glint.lifecycle';
 
 /// Errors the agent's chained `FlutterError.onError` and `PlatformDispatcher.onError` post on the Extension stream.
 const String kAgentErrorEvent = 'glint.error';
+
+/// The environment variable holding the user's own on-screen error phrases, separated by `|`.
+const String errorTextEnv = 'GLINT_ERROR_TEXT';
+
+/// The user's own on-screen error phrases, matched as plain text ignoring case.
+final List<String> errorTextPhrases = parseErrorText(Platform.environment[errorTextEnv]);
+
+/// The first 20 distinct phrases of [raw] that are 3 to 100 characters long once trimmed.
+List<String> parseErrorText(String? raw) => (raw ?? '')
+    .split('|')
+    .map((s) => s.trim())
+    .where((s) => s.length >= 3 && s.length <= 100)
+    .toSet()
+    .take(20)
+    .toList();
 
 /// glint's helper inside the app, installed once per isolate by one eval: input, settle and lifecycle each become one service-extension call with nothing to compile.
 class AppAgent {
@@ -80,12 +96,21 @@ class AppAgent {
     _installedIn = isolateBefore == isolateAfter ? isolateAfter : null;
     final appNow = reply.length > 1 ? int.tryParse(reply[1]) : null;
     _clockOffsetMs = appNow == null ? null : appNow - received;
-    if (!showTouches && status != 'present') return;
+    final present = status == 'present';
+    if (errorTextPhrases.isNotEmpty || present) {
+      await _restore({'op': 'errorText', 'phrases': errorTextPhrases.join('|')});
+    }
+    if (showTouches || present) {
+      await _restore({'op': 'touches', 'on': '$showTouches', 'own': '$ownTouchesOnly'});
+    }
+  }
+
+  /// Sends a setting to a freshly installed agent; a failure never blocks input or settle.
+  Future<void> _restore(Map<String, String> args) async {
     try {
-      await runtime
-          .callExtensionOrNull(kAgentExtension, {'op': 'touches', 'on': '$showTouches', 'own': '$ownTouchesOnly'});
+      await runtime.callExtensionOrNull(kAgentExtension, args);
     } on Object {
-      // best-effort: touches never block input or settle; setTouches reports its own failures
+      return;
     }
   }
 
@@ -262,11 +287,16 @@ const String _source = r'''
       finger(c, offset + Offset(t.last[0], t.last[1]), 1, 0.92);
     }
   }
+  var ownPhrases = <String>[];
   Future<Map<String, dynamic>> handle(Map<String, String> p) async {
     final op = p['op'];
     final expires = int.tryParse(p['expires'] ?? '');
     if (expires != null && DateTime.now().millisecondsSinceEpoch > expires) return {'status': 'expired'};
     if (op == 'lifecycle') return {'state': b.lifecycleState?.name ?? 'resumed'};
+    if (op == 'errorText') {
+      ownPhrases = (p['phrases'] ?? '').toLowerCase().split('|').where((s) => s.isNotEmpty).toList();
+      return {'status': 'ok'};
+    }
     if (op == 'settle') {
       final quietMs = int.parse(p['quietMs'] ?? '100');
       final floorMs = int.parse(p['floorMs'] ?? '300');
@@ -453,7 +483,7 @@ const String _source = r'''
     return {'status': 'unknownOp'};
   }
   try {
-    b.registerServiceExtension(name: 'glintAgent13', callback: handle);
+    b.registerServiceExtension(name: 'glintAgent14', callback: handle);
   } catch (e) {
     return 'present ' + DateTime.now().millisecondsSinceEpoch.toString();
   }
@@ -497,7 +527,7 @@ const String _source = r'''
         final ro = e.renderObject;
         if (ro is RenderParagraph) {
           final text = ro.text.toPlainText().trim();
-          if (text.length <= 200 && (errorWording.hasMatch(text) || errorRaw.hasMatch(text)) && onScreen(ro)) found[text.replaceAll(RegExp(r"[0-9]+"), '#')] = [text, here];
+          if (text.length <= 200 && (errorWording.hasMatch(text) || errorRaw.hasMatch(text) || ownPhrases.any(text.toLowerCase().contains)) && onScreen(ro)) found[text.replaceAll(RegExp(r"[0-9]+"), '#')] = [text, here];
         }
       }
       e.debugVisitOnstageChildren((c) => visit(c, here));
