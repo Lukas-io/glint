@@ -384,9 +384,16 @@ abstract class GlintTool {
     if (!(CallProgress.current?.abandoned ?? false)) {
       response = addAppNews(session, target == null ? session.active ?? app : app, app, response);
     }
+    response = _hintCamera(target == null ? session.active ?? app : app, response);
     logCall(session, request, response, start,
         app: app, call: call, failure: failure, helpers: await helperFields(start));
     return response.toCallResult();
+  }
+
+  static StructuredResponse _hintCamera(AppSession? app, StructuredResponse response) {
+    if (app == null || (CallProgress.current?.abandoned ?? false)) return response;
+    final step = app.cameraHint.take(app.device, bundleId: app.bundleId);
+    return step == null ? response : response.copyWith(nextSteps: [...response.nextSteps, step]);
   }
 
   /// Says so when the call started a long-lived helper process, since it keeps running after the reply.

@@ -12,6 +12,7 @@ import '../runtime/app_agent.dart';
 import '../runtime/flutter_runtime.dart';
 import '../runtime/vm_service_runtime.dart';
 import 'app_news.dart';
+import 'camera_hint.dart';
 import 'capture_ring.dart';
 
 /// Whether an app is read through the Flutter VM tree or the native OS AX tree.
@@ -77,8 +78,15 @@ class AppSession {
         attachedAt = DateTime.now() {
     if (backend case final FlutterInputBackend routed) routed.touchLog = touchLog;
     errors = FlutterErrorFeed(projectDir: () => projectDir, packageName: () => package)..listen(appLogs.onEntry);
-    _errorAlerts = errors.onNewError.listen((e) => _raise(e.toAlert()));
+    _errorAlerts = errors.onNewError.listen((e) {
+      cameraHint.see([e.summary]);
+      _raise(e.toAlert());
+    });
+    _cameraLogs = appLogs.onEntry.listen((e) => cameraHint.see([e.content]));
   }
+
+  final cameraHint = CameraHint();
+  StreamSubscription<AppLogEntry>? _cameraLogs;
 
   final _alerts = StreamController<AppAlert>.broadcast(sync: true);
   StreamSubscription<FlutterErrorEntry>? _errorAlerts;
@@ -817,6 +825,7 @@ class AppSession {
     await _teardownRuntime();
     httpFailures.dispose();
     await _errorAlerts?.cancel();
+    await _cameraLogs?.cancel();
     errors.dispose();
     await _alerts.close();
     await backend.close();
@@ -914,6 +923,7 @@ class AppSession {
           .timeout(surfaceReadTimeout);
       if (scene.root.glintId == '_native_surface') return null;
       final surface = classifySurface(scene, owner: nativeSurfaceName);
+      cameraHint.see([if (surface.title != null) surface.title!, ...surface.texts]);
       return surface.hasContent || surface.owner != null ? surface : null;
     } on Object {
       return null;

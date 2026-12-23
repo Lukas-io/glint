@@ -348,10 +348,12 @@ class GetSceneTool extends GlintTool {
         surface.startsWith('app "') ||
         surface.startsWith('native screen "');
     final read = listed && !wholeScreen ? classifySurface(scene, owner: surface) : null;
+    final shown = listed ? NativeSceneReader.renderAsText(scene).trimRight() : null;
+    if (shown != null) session.active?.cameraHint.see(shown.split('\n'));
     return StructuredResponse(
       summary: [
         '--- device mode: ${surface ?? 'nothing readable'} ---',
-        if (listed) NativeSceneReader.renderAsText(scene).trimRight(),
+        if (shown != null) shown,
       ].join('\n'),
       warnings: [if (reader.lastReadProblem != null) reader.lastReadProblem!],
       nextSteps: [
@@ -393,6 +395,7 @@ class GetSceneTool extends GlintTool {
     final simulatorBundle = session.device is IosSimulator ? app?.bundleId : null;
     final listed = (surface != null || front != null || ocr) && !isSentinel && nativeScene.root.children.isNotEmpty;
     final read = isSentinel ? null : classifySurface(nativeScene, owner: surface);
+    if (read != null) app?.cameraHint.see([if (read.title != null) read.title!, ...read.texts]);
     final sent = capture == null || listed ? null : await session.modelImage(capture.path);
     final starved = (surface?.toLowerCase().contains('camera') ?? false) && await _cameraStarved(session);
     final readProblem = switch (nativeReader) {
