@@ -12,6 +12,7 @@ import '../post_action.dart';
 import '../session.dart';
 import '../tool.dart';
 import '../tool_args.dart';
+import '../../observability/flutter_error_feed.dart';
 
 class TypeTool extends GlintTool {
   const TypeTool();
@@ -69,6 +70,7 @@ class TypeTool extends GlintTool {
   Future<StructuredResponse> handle(GlintSession session, CallToolRequest request) async {
     final args = request.arguments ?? const {};
     final text = args['text']! as String;
+    rememberTyped(text);
     final focus = args['focus'] as String?;
     final clear = argBool(args, 'clear') ?? false;
     final keyDelayMs = argInt(args, 'keyDelayMs');

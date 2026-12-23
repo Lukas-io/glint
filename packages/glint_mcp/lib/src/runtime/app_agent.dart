@@ -5,7 +5,7 @@ import 'flutter_runtime.dart';
 import 'vm_service_runtime.dart';
 
 /// The service extension the agent registers; the version suffix makes a newer glint install its own beside an older one.
-const String kAgentExtension = 'ext.flutter.glintAgent15';
+const String kAgentExtension = 'ext.flutter.glintAgent16';
 
 /// The Flutter library the agent is compiled in: it sees the binding, gestures, focus, editing and `characters`.
 const String _agentLibrary = 'widgets/editable_text.dart';
@@ -180,13 +180,15 @@ const String _source = r'''
     if (s.widget.readOnly) return 'readOnly';
     return null;
   }
+  void later<T>(T value, void Function(T) into) { Future<T>.value(value).then(into); }
+  Future<void> ran() => Future<void>.delayed(Duration.zero);
   void put(String c) {
     final s = field();
     if (s == null) throw 'focus left the field';
     final v = s.textEditingValue;
     final sel = v.selection.isValid ? v.selection : TextSelection.collapsed(offset: v.text.length);
-    if (c == '\n' && s.widget.maxLines == 1) { s.performAction(s.widget.textInputAction ?? TextInputAction.done); return; }
-    s.updateEditingValue(TextEditingValue(text: v.text.replaceRange(sel.start, sel.end, c), selection: TextSelection.collapsed(offset: sel.start + c.length)));
+    if (c == '\n' && s.widget.maxLines == 1) { later(s.widget.textInputAction ?? TextInputAction.done, s.performAction); return; }
+    later(TextEditingValue(text: v.text.replaceRange(sel.start, sel.end, c), selection: TextSelection.collapsed(offset: sel.start + c.length)), s.updateEditingValue);
   }
   void edit(String key) {
     final s = field();
@@ -198,14 +200,14 @@ const String _source = r'''
     switch (key) {
       case 'backspace':
         final cut = sel.isCollapsed ? before.skipLast(1).toString().length : sel.start;
-        s.updateEditingValue(TextEditingValue(text: v.text.replaceRange(cut, sel.end, ''), selection: TextSelection.collapsed(offset: cut)));
+        later(TextEditingValue(text: v.text.replaceRange(cut, sel.end, ''), selection: TextSelection.collapsed(offset: cut)), s.updateEditingValue);
       case 'delete':
         final end = sel.isCollapsed ? sel.end + (after.isEmpty ? 0 : after.first.length) : sel.end;
-        s.updateEditingValue(TextEditingValue(text: v.text.replaceRange(sel.start, end, ''), selection: TextSelection.collapsed(offset: sel.start)));
+        later(TextEditingValue(text: v.text.replaceRange(sel.start, end, ''), selection: TextSelection.collapsed(offset: sel.start)), s.updateEditingValue);
       case 'left':
-        s.updateEditingValue(v.copyWith(selection: TextSelection.collapsed(offset: sel.isCollapsed ? before.skipLast(1).toString().length : sel.start)));
+        later(v.copyWith(selection: TextSelection.collapsed(offset: sel.isCollapsed ? before.skipLast(1).toString().length : sel.start)), s.updateEditingValue);
       case 'right':
-        s.updateEditingValue(v.copyWith(selection: TextSelection.collapsed(offset: sel.isCollapsed ? sel.end + (after.isEmpty ? 0 : after.first.length) : sel.end)));
+        later(v.copyWith(selection: TextSelection.collapsed(offset: sel.isCollapsed ? sel.end + (after.isEmpty ? 0 : after.first.length) : sel.end)), s.updateEditingValue);
       case 'space':
         put(' ');
       case 'enter':
@@ -337,14 +339,15 @@ const String _source = r'''
         if (wait > 0) await Future<void>.delayed(Duration(microseconds: (wait * 1000).round()));
         final pos = Offset(q[0], q[1]);
         if (i == 0) {
-          b.handlePointerEvent(PointerDownEvent(viewId: view.viewId, pointer: pointer, kind: PointerDeviceKind.touch, position: pos, timeStamp: at(0)));
+          later(PointerDownEvent(viewId: view.viewId, pointer: pointer, kind: PointerDeviceKind.touch, position: pos, timeStamp: at(0)), b.handlePointerEvent);
         } else {
           final prev = Offset(pts[i - 1][0], pts[i - 1][1]);
           if (pos != prev) travelled = true;
-          if (travelled) b.handlePointerEvent(PointerMoveEvent(viewId: view.viewId, pointer: pointer, kind: PointerDeviceKind.touch, position: pos, delta: pos - prev, timeStamp: at(q[2])));
+          if (travelled) later(PointerMoveEvent(viewId: view.viewId, pointer: pointer, kind: PointerDeviceKind.touch, position: pos, delta: pos - prev, timeStamp: at(q[2])), b.handlePointerEvent);
         }
-        if (i == pts.length - 1) b.handlePointerEvent(PointerUpEvent(viewId: view.viewId, pointer: pointer, kind: PointerDeviceKind.touch, position: pos, timeStamp: at(q[2])));
+        if (i == pts.length - 1) later(PointerUpEvent(viewId: view.viewId, pointer: pointer, kind: PointerDeviceKind.touch, position: pos, timeStamp: at(q[2])), b.handlePointerEvent);
       }
+      await ran();
       own.remove(pointer);
       return {'status': 'ok'};
     }
@@ -363,7 +366,7 @@ const String _source = r'''
       final t0 = DateTime.now().microsecondsSinceEpoch;
       Offset at(int finger, double span) => Offset(cx + (finger == 0 ? -span / 2 : span / 2), cy);
       for (var finger = 0; finger < 2; finger++) {
-        b.handlePointerEvent(PointerDownEvent(viewId: view.viewId, pointer: base + finger, kind: PointerDeviceKind.touch, position: at(finger, from), timeStamp: Duration(microseconds: t0)));
+        later(PointerDownEvent(viewId: view.viewId, pointer: base + finger, kind: PointerDeviceKind.touch, position: at(finger, from), timeStamp: Duration(microseconds: t0)), b.handlePointerEvent);
       }
       var prev = from;
       for (var i = 1; i <= steps; i++) {
@@ -372,14 +375,15 @@ const String _source = r'''
         final stamp = Duration(microseconds: DateTime.now().microsecondsSinceEpoch);
         for (var finger = 0; finger < 2; finger++) {
           final pos = at(finger, span);
-          b.handlePointerEvent(PointerMoveEvent(viewId: view.viewId, pointer: base + finger, kind: PointerDeviceKind.touch, position: pos, delta: pos - at(finger, prev), timeStamp: stamp));
+          later(PointerMoveEvent(viewId: view.viewId, pointer: base + finger, kind: PointerDeviceKind.touch, position: pos, delta: pos - at(finger, prev), timeStamp: stamp), b.handlePointerEvent);
         }
         prev = span;
       }
       final end = Duration(microseconds: DateTime.now().microsecondsSinceEpoch);
       for (var finger = 0; finger < 2; finger++) {
-        b.handlePointerEvent(PointerUpEvent(viewId: view.viewId, pointer: base + finger, kind: PointerDeviceKind.touch, position: at(finger, to), timeStamp: end));
+        later(PointerUpEvent(viewId: view.viewId, pointer: base + finger, kind: PointerDeviceKind.touch, position: at(finger, to), timeStamp: end), b.handlePointerEvent);
       }
+      await ran();
       own.removeAll([base, base + 1]);
       return {'status': 'ok'};
     }
@@ -461,6 +465,7 @@ const String _source = r'''
         } catch (e) {
           return {'status': 'partial', 'delivered': i, 'of': cs.length, 'error': '$e'};
         }
+        await ran();
         if (gap > 0 && i < cs.length - 1) await Future<void>.delayed(Duration(milliseconds: gap));
       }
       return {'status': 'ok'};
@@ -473,17 +478,19 @@ const String _source = r'''
         } catch (e) {
           return {'status': 'partial', 'delivered': i, 'of': count, 'error': '$e'};
         }
+        await ran();
       }
       return {'status': 'ok'};
     }
     if (op == 'selectAll') {
-      field()!.selectAll(SelectionChangedCause.keyboard);
+      later(SelectionChangedCause.keyboard, field()!.selectAll);
+      await ran();
       return {'status': 'ok'};
     }
     return {'status': 'unknownOp'};
   }
   try {
-    b.registerServiceExtension(name: 'glintAgent15', callback: handle);
+    b.registerServiceExtension(name: 'glintAgent16', callback: handle);
   } catch (e) {
     return 'present ' + DateTime.now().millisecondsSinceEpoch.toString();
   }

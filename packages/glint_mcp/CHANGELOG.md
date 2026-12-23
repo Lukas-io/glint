@@ -4,6 +4,10 @@ Versions follow semver; before 1.0 a minor bump may break things.
 
 ## [Unreleased]
 
+- Fixes `tap` and `type` reporting "not delivered" when the app's own handler throws.
+- Fixes calls saying "connection lost" or "no first frame" after the app has exited.
+- Fixes a permission change being reported as a crash when iOS ends the app for it.
+- Fixes typed text reaching the watch events file through app errors.
 - Adds an errors watcher on every attach and keeps watches across relaunches. (#339)
 - Adds notices for error text an app shows on screen, such as "Something went wrong". (#339)
 - Adds `GLINT_ERROR_TEXT` for your own error phrases. (#339)

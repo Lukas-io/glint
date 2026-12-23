@@ -128,6 +128,14 @@ class AppSession {
   /// Why a dropped app's process is gone, while its crash report is still being looked up.
   String? pendingEnd;
 
+  Future<void>? _dropping;
+
+  /// Waits a few seconds for a dropped connection to be explained.
+  Future<void> explainDrop() async {
+    if (_dropping == null) await Future<void>.delayed(const Duration(milliseconds: 500));
+    await _dropping?.timeout(const Duration(seconds: 8), onTimeout: () {});
+  }
+
   /// Says glint is about to stop or restart the app, so that does not read as a crash; end it with [settleExit].
   void expectExit() => _exitExpectedUntil = DateTime.now().add(_exitCeiling);
 
@@ -454,7 +462,7 @@ class AppSession {
         : null;
 
     await _disconnectSub?.cancel();
-    _disconnectSub = rt.onDisconnect.listen((_) => _connectionDropped(runtimeFactory));
+    _disconnectSub = rt.onDisconnect.listen((_) => _dropping = _connectionDropped(runtimeFactory));
 
     await _isolateExitSub?.cancel();
     _agentIsolate = rt is VmServiceRuntime ? rt.selectedIsolateId : null;

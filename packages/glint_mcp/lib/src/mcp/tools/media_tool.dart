@@ -195,8 +195,7 @@ class MediaTool extends GlintTool {
     final args = request.arguments ?? const {};
     final op = args['op'] as String?;
     final phases = PhaseReporter(_progressSink(session, request));
-    final endsApp = argBool(args, 'relaunch') == true ||
-        (op == 'permission' && const {'deny', 'reset', 'limited'}.contains(args['action']));
+    final endsApp = argBool(args, 'relaunch') == true || op == 'permission';
     return expectingExit(endsApp ? session.active : null, () => _dispatch(session, request, op, phases),
         failed: (r) => r.isError);
   }
@@ -726,6 +725,15 @@ class MediaTool extends GlintTool {
     return (state: _PickerState.closed, surface: surface, problem: null);
   }
 
+  /// Whether the attached app lost its connection just after a permission change, which the system does by ending it.
+  Future<bool> _endedBy(AppSession? app, MediaDevice device, String appId) async {
+    if (app == null || app.deviceMode || !device.isIos || app.bundleId != appId) return false;
+    for (var i = 0; i < 20 && !app.droppedOnPurpose; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    return app.droppedOnPurpose;
+  }
+
   Future<StructuredResponse> _permission(GlintSession session, Map<String, Object?> args) async {
     final permission = args['permission'] as String?;
     final action = args['action'] as String?;
@@ -749,11 +757,15 @@ class MediaTool extends GlintTool {
         'reset' => 'reset (the app will ask again)',
         _ => 'set to limited'
       };
+      final ended = await _endedBy(session.active, device, appId);
       return StructuredResponse(
-        summary: '$permission $verb for $appId on ${device.id}',
-        warnings: [if (done.caution != null) done.caution!],
-        nextSteps: const ['get_scene, then drive the flow that uses it'],
+        summary: '$permission $verb for $appId on ${device.id}${ended ? '; the system ended the app to apply it' : ''}',
+        warnings: [if (done.caution != null && !ended) done.caution!],
+        nextSteps: [
+          if (ended) 'attach launch:"$appId" to open it again' else 'get_scene, then drive the flow that uses it',
+        ],
         data: {
+          if (ended) 'appEnded': true,
           'permission': permission,
           'action': action,
           'appId': appId,

@@ -50,7 +50,7 @@ StructuredResponse addAppNews(
   StructuredResponse response,
 ) {
   final kind = response.data?['errorKind'];
-  final connectionSaid = kind == GlintErrorKind.connectionLost.name || kind == GlintErrorKind.deviceGone.name;
+  final connectionSaid = kind == GlintErrorKind.deviceGone.name;
   if (connectionSaid) called?.news.endTold = true;
   final reports = session.takeCarriedNews();
   for (final app in session.apps) {

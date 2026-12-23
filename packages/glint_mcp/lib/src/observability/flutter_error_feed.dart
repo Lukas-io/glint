@@ -86,8 +86,29 @@ class FlutterErrorEntry {
       };
 }
 
-/// [text] with secrets, URL credentials and URL query values masked; mask before cutting, or a cut secret slips through.
-String maskForReply(String text) => redactSecrets(text)
+final _typed = <String>{};
+
+/// Keeps [text] the agent typed, and each of its lines, out of everything [maskForReply] handles from now on.
+void rememberTyped(String text) {
+  for (final part in [text, ...text.split('\n')]) {
+    final value = part.trim();
+    if (value.length >= 3) _typed.add(value);
+  }
+  while (_typed.length > 200) {
+    _typed.remove(_typed.first);
+  }
+}
+
+String _withoutTypedValues(String text) {
+  var out = text;
+  for (final value in _typed.toList()..sort((a, b) => b.length - a.length)) {
+    out = out.replaceAll(value, '<typed>');
+  }
+  return out;
+}
+
+/// [text] with typed values, secrets, URL credentials and URL query values masked; mask before cutting, or a cut secret slips through.
+String maskForReply(String text) => redactSecrets(_withoutTypedValues(text))
     .replaceAllMapped(RegExp(r'''([a-zA-Z][a-zA-Z0-9+.\-]*://)[^/\s"'<>]+@'''), (m) => '${m[1]}<redacted>@')
     .replaceAllMapped(RegExp(r'''([?&][^=&\s#"'?]+=)[^&\s#"']+'''), (m) => '${m[1]}<redacted>');
 
