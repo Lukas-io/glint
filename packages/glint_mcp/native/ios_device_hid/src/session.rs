@@ -161,7 +161,9 @@ impl Session {
         let before = board.get(GENERAL_PASTEBOARD).await.ok().and_then(|s| s.text());
         board.set_text(text, GENERAL_PASTEBOARD).await.map_err(|e| err("stream", format!("pasteboard set failed: {e:?}")))?;
         let live = self.live.as_mut().expect("ensure_live");
-        press(&mut live.indigo, 0x19, &[keys::LEFT_GUI]).await?;
+        if let Err(failure) = press(&mut live.indigo, 0x19, &[keys::LEFT_GUI]).await {
+            return Err(self.reopen_after(failure).await);
+        }
         Ok(json!({"pasted": text.chars().count(), "previous": before}))
     }
 
@@ -298,10 +300,20 @@ impl Session {
             "button" => button(live, request).await,
             other => Err(err("badRequest", format!("unknown cmd {other:?}"))),
         };
-        if result.as_ref().is_err_and(|e| e.kind == "input") {
-            self.stop_stream().await;
+        match result {
+            Ok(()) => Ok(json!({"streamOpened": opened, "ms": started.elapsed().as_millis() as u64})),
+            Err(failure) if failure.kind == "input" => Err(self.reopen_after(failure).await),
+            Err(failure) => Err(failure),
         }
-        result.map(|()| json!({"streamOpened": opened, "ms": started.elapsed().as_millis() as u64}))
+    }
+
+    /// Replaces a session whose input failed, so a refusal such as a call is named at once; nothing is sent again.
+    async fn reopen_after(&mut self, failure: SessionError) -> SessionError {
+        self.stop_stream().await;
+        match self.ensure_live().await {
+            Err(refusal) if matches!(refusal.kind, "callInProgress" | "deviceBusy") => refusal,
+            _ => failure,
+        }
     }
 
     async fn ensure_live(&mut self) -> Result<bool, SessionError> {
@@ -336,7 +348,7 @@ impl Session {
         display
             .start_media_stream(build_start_audio_parameters(&receiver, audio.local_port(), &sender, 50000, audio_offer, CLIENT_SUPPORTED_FEATURES, session_id))
             .await
-            .map_err(|e| err("deviceBusy", format!("the phone refused a screen session (another Device Hub may be viewing it): {e:?}")))?;
+            .map_err(refused_stream)?;
         let video_offer = build_screen_video_offer(&uuid::Uuid::new_v4().to_string().to_uppercase(), &call_info, uuid::Uuid::new_v4().as_u128() as u32)
             .map_err(|e| err("stream", format!("{e:?}")))?;
         display
@@ -377,6 +389,21 @@ impl Session {
             d.abort();
         }
     }
+}
+
+/// Why the phone refused a screen session: a call in progress (CoreDevice 9022) or another viewer holding it.
+fn refused_stream(e: impl std::fmt::Debug) -> SessionError {
+    let detail = format!("{e:?}");
+    if has_code(&detail, "9022") || detail.contains("call is currently in progress") {
+        err("callInProgress", format!("iOS refuses real touches while a phone or VoIP call is active: {detail}"))
+    } else {
+        err("deviceBusy", format!("the phone refused a screen session (another Device Hub may be viewing it): {detail}"))
+    }
+}
+
+/// Whether `code` stands alone in `detail`, not as part of a UUID or a longer number.
+fn has_code(detail: &str, code: &str) -> bool {
+    detail.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').any(|word| word == code)
 }
 
 fn input(e: impl std::fmt::Debug) -> SessionError {

@@ -31,6 +31,7 @@ enum DeviceHidFailure {
   tunnel,
   developerImage,
   deviceBusy,
+  callInProgress,
   unsupportedText,
   stream,
   input,
@@ -44,6 +45,7 @@ enum DeviceHidFailure {
         deviceNotFound || wifiOnly || usbmuxd || tunnel => GlintErrorKind.deviceNotConnected,
         developerImage => GlintErrorKind.developerImageMissing,
         deviceBusy => GlintErrorKind.deviceBusy,
+        callInProgress => GlintErrorKind.callInProgress,
         missing || unsupportedText => GlintErrorKind.unsupportedBackendAction,
         stream || input || badRequest => GlintErrorKind.backendToolError,
       };
@@ -63,6 +65,10 @@ enum DeviceHidFailure {
             'run any app on the phone from Xcode or `flutter run` once so the developer disk image mounts, then retry'
           ],
         deviceBusy => const ['close Device Hub (Xcode) or any other screen viewer of this phone, then retry'],
+        callInProgress => const [
+            'with a Flutter app attached, in-app taps and typing still work through input:auto; system UI, hardware buttons and recording need the call ended',
+            'end the call, then retry',
+          ],
         unsupportedText => const [
             'only printable ASCII types through the hardware keyboard; for other text focus a Flutter field and use input:auto'
           ],
