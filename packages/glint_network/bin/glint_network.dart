@@ -7,6 +7,7 @@ import 'package:glint_network/src/auto_attach.dart';
 import 'package:glint_network/src/config/auto_attach_config.dart';
 import 'package:glint_network/src/config/capabilities.dart';
 import 'package:glint_network/src/install/install.dart';
+import 'package:glint_network/src/install/sqlite_handoff.dart';
 import 'package:glint_network/src/install/setup.dart';
 import 'package:glint_network/src/install/update.dart';
 import 'package:glint_network/src/server.dart';
@@ -15,6 +16,8 @@ import 'package:glint_network/src/alerts/alert_retention.dart';
 import 'package:glint_network/src/state/session.dart';
 import 'package:glint_network/src/storage/captures_db.dart';
 import 'package:glint_network/src/storage/database.dart';
+import 'package:glint_network/src/storage/sqlite_runtime.dart';
+import 'package:glint_network/src/storage_unavailable_server.dart';
 import 'package:glint_network/src/telemetry/audit_subcommand.dart';
 import 'package:glint_network/src/telemetry/usage_reporter.dart';
 import 'package:glint_network/src/telemetry/usage_subcommand.dart';
@@ -55,6 +58,13 @@ Future<void> main(List<String> args) async {
 Future<void> _runMain(List<String> args) async {
   final legacyNotice = legacyUse.notice;
   if (legacyNotice != null) io.stderr.writeln('glint_network: $legacyNotice');
+  if (!const {'install', 'update', 'setup'}.contains(args.firstOrNull) && !ensureSqlite()) {
+    final reason = await handOffForSqlite(args);
+    io.stderr.writeln('glint_network: SQLite could not be loaded ($reason).');
+    StorageUnavailableServer.stdio(reason: reason);
+    return;
+  }
+
   // Subcommands short-circuit ArgParser. Keep this dispatch FIRST so a
   // typo on the main flags doesn't pre-empt `install` / `update`.
   if (args.isNotEmpty) {

@@ -4,7 +4,7 @@ import 'dart:isolate';
 import 'package:path/path.dart' as p;
 
 import '../util/data_dir.dart';
-import '../util/network_env.dart';
+import 'launch_origin.dart' show launchingPubCache, pubCacheDir;
 import 'repo_layout.dart';
 import '../util/legacy_install.dart';
 import '../version.dart';
@@ -74,9 +74,10 @@ Future<void> runInstall(List<String> args) async {
     if (old.existsSync()) old.deleteSync(recursive: true);
   } catch (_) {/* best-effort clean rebuild */}
 
+  final stage = io.Directory.systemTemp.createTempSync('glint_network_build_');
   final String buildRoot;
   try {
-    buildRoot = await _buildableRoot(source, p.dirname(output));
+    buildRoot = await _buildableRoot(source, stage.path);
   } on Object catch (e) {
     io.stderr.writeln('glint_network install: could not prepare the source for building ($e).');
     io.exitCode = 70;
@@ -101,6 +102,9 @@ Future<void> runInstall(List<String> args) async {
     return;
   }
   final exitCode = await build.exitCode;
+  try {
+    stage.deleteSync(recursive: true);
+  } on io.FileSystemException catch (_) {}
   if (exitCode != 0) {
     io.stderr.writeln(
       'glint_network install: dart build cli exited $exitCode. '
@@ -156,7 +160,7 @@ String? _resolveSourcePath() {
 
   final installed = _installedPackageSource();
   if (installed != null) return installed;
-  final cache = _pubCacheDir();
+  final cache = (launchingPubCache() ?? pubCacheDir());
   if (cache == null) return null;
   final hosted =
       io.File(p.join(cache, 'hosted', 'pub.dev', '$packageName-$packageVersion', 'bin', 'glint_network.dart'));
@@ -178,41 +182,47 @@ String? _installedPackageSource() {
   }
 }
 
-/// A package root `dart build cli` can build [source] in: its own, inside a git checkout of the glint workspace, or a copy beside [outputDir] for a pub.dev install, whose pubspec names a workspace that is not there.
-Future<String> _buildableRoot(String source, String outputDir) async {
+/// A package root `dart build cli` can build [source] in: its own in a checkout, else a copy outside the pub cache, where pub refuses to work.
+Future<String> _buildableRoot(String source, String stageDir) async {
   final root = p.dirname(p.dirname(source));
-  if (!io.File(p.join(root, 'pubspec.yaml'))
-          .readAsStringSync()
-          .contains(RegExp(r'^resolution:\s*workspace', multiLine: true)) ||
-      _hasWorkspaceRoot(root)) {
-    return root;
+  final workspace = _workspaceAbove(root);
+  final needsWorkspace = io.File(p.join(root, 'pubspec.yaml'))
+      .readAsStringSync()
+      .contains(RegExp(r'^resolution:\s*workspace', multiLine: true));
+  final cache = (launchingPubCache() ?? pubCacheDir());
+  final cached = cache != null && p.isWithin(cache, root);
+  if (!cached && (!needsWorkspace || workspace != null)) return root;
+  final staged = p.join(stageDir, 'src');
+  final packageDir = workspace == null ? staged : p.join(staged, p.relative(root, from: workspace));
+  if (workspace == null) {
+    _copyTree(io.Directory(root), io.Directory(staged));
+    final pubspec = io.File(p.join(staged, 'pubspec.yaml'));
+    pubspec.writeAsStringSync(
+        pubspec.readAsStringSync().replaceAll(RegExp(r'^resolution:\s*workspace\s*$', multiLine: true), ''));
+  } else {
+    _copyTree(io.Directory(p.join(workspace, 'packages')), io.Directory(p.join(staged, 'packages')));
+    io.File(p.join(workspace, 'pubspec.yaml')).copySync(p.join(staged, 'pubspec.yaml'));
   }
-  final staged = io.Directory(p.join(outputDir, '.glint_network_src'));
-  if (staged.existsSync()) staged.deleteSync(recursive: true);
-  _copyTree(io.Directory(root), staged);
-  final pubspec = io.File(p.join(staged.path, 'pubspec.yaml'));
-  pubspec.writeAsStringSync(
-      pubspec.readAsStringSync().replaceAll(RegExp(r'^resolution:\s*workspace\s*$', multiLine: true), ''));
   final get = await io.Process.start('dart', ['pub', 'get'],
-      workingDirectory: staged.path, mode: io.ProcessStartMode.inheritStdio);
+      workingDirectory: packageDir, mode: io.ProcessStartMode.inheritStdio);
   final code = await get.exitCode;
-  if (code != 0) throw StateError('dart pub get exited $code in ${staged.path}');
-  return staged.path;
+  if (code != 0) throw StateError('dart pub get exited $code in $packageDir');
+  return packageDir;
 }
 
-/// Whether a directory above [root] holds the workspace pubspec that lists it.
-bool _hasWorkspaceRoot(String root) {
+/// The directory above [root] holding the workspace pubspec that lists it, or null.
+String? _workspaceAbove(String root) {
   var dir = p.dirname(root);
   for (var i = 0; i < 4; i++) {
     final pubspec = io.File(p.join(dir, 'pubspec.yaml'));
     if (pubspec.existsSync() && pubspec.readAsStringSync().contains(RegExp(r'^workspace:', multiLine: true))) {
-      return true;
+      return dir;
     }
     final parent = p.dirname(dir);
     if (parent == dir) break;
     dir = parent;
   }
-  return false;
+  return null;
 }
 
 void _copyTree(io.Directory from, io.Directory to) {
@@ -260,7 +270,7 @@ String execShim(String exePath, {String? launchedAs}) => '#!/bin/sh\n'
 
 /// The install targets: the `glint_network` wrapper, plus the `flutter_network_mcp` one when an older setup still launches through it.
 List<String> _resolveOutputPaths() {
-  final cache = _pubCacheDir();
+  final cache = (launchingPubCache() ?? pubCacheDir());
   if (cache == null) return const [];
   final ext = io.Platform.isWindows ? '.bat' : '';
   final legacy = p.join(cache, 'bin', '$legacyName$ext');
@@ -268,22 +278,6 @@ List<String> _resolveOutputPaths() {
     p.join(cache, 'bin', 'glint_network$ext'),
     if (io.File(legacy).existsSync()) legacy,
   ];
-}
-
-/// Resolves `$PUB_CACHE`, falling back to `$HOME/.pub-cache` on POSIX or
-/// `$APPDATA/Pub/Cache` on Windows. Matches the dart-sdk default.
-String? _pubCacheDir() {
-  final env = networkEnv;
-  final override = env['PUB_CACHE'];
-  if (override != null && override.isNotEmpty) return override;
-  if (io.Platform.isWindows) {
-    final appData = env['APPDATA'];
-    if (appData == null || appData.isEmpty) return null;
-    return p.join(appData, 'Pub', 'Cache');
-  }
-  final home = env['HOME'];
-  if (home == null || home.isEmpty) return null;
-  return p.join(home, '.pub-cache');
 }
 
 /// Writes `<data-dir>/.compiled` (one-line ISO timestamp). Used by the

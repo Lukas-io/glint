@@ -4,6 +4,9 @@ Versions follow semver; before 1.0 a minor bump may break things.
 
 ## [Unreleased]
 
+- Fixes startup on Linux, including installs from `dart pub global activate`.
+- Fixes `glint_network install` failing for a pub.dev install.
+
 ## [0.13.3] - 2026-11-08
 
 - Shortens the changelog to one row per change.
