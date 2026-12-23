@@ -17,7 +17,7 @@ import 'explore/recorder.dart';
 import 'post_action.dart' show ScrollAnchor;
 import 'watch_registry.dart';
 
-export 'app_session.dart' show AppSession, SceneMode, TouchesOutcome;
+export 'app_session.dart' show AppSession, SceneMode, TouchesOutcome, expectingExit;
 export 'capture_ring.dart';
 
 /// How far to enrich a scene: [structural] = overlays + route (cheap);
@@ -341,8 +341,9 @@ class GlintSession {
 
   void _carryNews(AppSession app) {
     app.errors.flush();
-    final lost = app.isLive || app.exitExpected ? null : 'the VM service connection was lost';
-    final report = takeReport(app, afterAction: false, ended: app.endedReason ?? lost);
+    final expected = app.exitExpected || app.droppedOnPurpose;
+    final lost = app.isLive || expected ? null : app.pendingEnd ?? 'the VM service connection was lost';
+    final report = takeReport(app, ended: app.endedReason ?? lost);
     if (report == null) return;
     _carriedNews.add(report);
     if (_carriedNews.length > _carriedNewsLimit) _carriedNews.removeAt(0);

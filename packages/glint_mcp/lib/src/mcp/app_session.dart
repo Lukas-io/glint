@@ -50,6 +50,19 @@ class TouchesOutcome {
       };
 }
 
+/// Runs [operation] with [app]'s exit expected while it runs, and no longer once it [failed].
+Future<T> expectingExit<T>(AppSession? app, Future<T> Function() operation, {bool Function(T)? failed}) async {
+  app?.expectExit();
+  var ok = false;
+  try {
+    final result = await operation();
+    ok = !(failed?.call(result) ?? false);
+    return result;
+  } finally {
+    app?.settleExit(failed: !ok);
+  }
+}
+
 /// Everything one attachment owns: the VM runtime, the device backend, the
 /// perception pipeline, app logs, reconnect and lifecycle watchers. A
 /// [GlintSession] pools several of these and delegates to the active one.
@@ -101,10 +114,22 @@ class AppSession {
 
   DateTime? _exitExpectedUntil;
 
+  static const _exitLinger = Duration(seconds: 3);
+  static const _exitCeiling = Duration(minutes: 10);
+
   bool get exitExpected => _exitExpectedUntil?.isAfter(DateTime.now()) ?? false;
 
-  /// Says glint is about to stop or restart the app, so that does not read as a crash.
-  void expectExit() => _exitExpectedUntil = DateTime.now().add(const Duration(seconds: 90));
+  /// Whether the last connection drop was one glint caused, however late it is looked at.
+  bool droppedOnPurpose = false;
+
+  /// Why a dropped app's process is gone, while its crash report is still being looked up.
+  String? pendingEnd;
+
+  /// Says glint is about to stop or restart the app, so that does not read as a crash; end it with [settleExit].
+  void expectExit() => _exitExpectedUntil = DateTime.now().add(_exitCeiling);
+
+  /// Ends what [expectExit] started; a [failed] operation expects nothing any more.
+  void settleExit({required bool failed}) => _exitExpectedUntil = failed ? null : DateTime.now().add(_exitLinger);
 
   /// Set by a reload or restart: the next full `get_scene` checks for blank scrollables once even with no new error.
   bool recheckViewports = false;
@@ -544,13 +569,14 @@ class AppSession {
   Future<void> _connectionDropped(FlutterRuntime Function() runtimeFactory) async {
     if (_disposed) return;
     final droppedAt = DateTime.now();
+    droppedOnPurpose = exitExpected;
     _raise(AppAlert(AlertKind.disconnected, 'disconnected', '$label lost its VM service connection', {
       'reconnecting': true,
     }));
     final first = await _processVerdict();
     if (_disposed) return;
     if (first.running == false) {
-      _noteEnd(first.reason ?? 'the process exited');
+      pendingEnd = first.reason ?? 'the process exited';
       await _teardownRuntime();
       await _announceTermination(first, droppedAt);
       return;
@@ -575,7 +601,7 @@ class AppSession {
   }
 
   void _noteEnd(String reason) {
-    if (!exitExpected) endedReason = reason;
+    if (!droppedOnPurpose) endedReason = reason;
   }
 
   Future<AppProcessVerdict> _processVerdict() {
@@ -622,6 +648,8 @@ class AppSession {
         await _bind(runtimeFactory);
         reconnectCount++;
         endedReason = null;
+        pendingEnd = null;
+        droppedOnPurpose = false;
         news.endTold = false;
         await breakpoints.reconcile();
         _terminationAnnounced = false;

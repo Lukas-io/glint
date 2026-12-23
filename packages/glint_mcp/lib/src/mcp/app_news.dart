@@ -29,6 +29,9 @@ class AppNews {
   /// Whether the app's end has already been said.
   bool endTold = false;
 
+  /// Whether a reply has covered this app yet.
+  bool spoken = false;
+
   String get _run => '${_feed.run}.$_reloads';
 
   /// Lets every error be told again, after a hot reload.
@@ -61,40 +64,49 @@ class AppNews {
     }
   }
 
-  /// The news since [cursor], which it advances; recurrences are only told [afterAction], a few times each.
-  List<NewsError> take({required bool afterAction}) {
+  /// The news since [cursor], which it advances; past [listed] new errors the rest stay untold and are counted in `more`.
+  ({List<NewsError> errors, int more}) take({int? listed}) {
     final groups = <String, List<FlutterErrorEntry>>{};
     for (final e in _feed.since(cursor)) {
       groups.putIfAbsent(_key(e), () => []).add(e);
     }
     final news = <NewsError>[];
+    var fresh = 0;
+    var more = 0;
+    int? heldFrom;
     for (final MapEntry(:key, value: entries) in groups.entries) {
       final told = _told[key];
       final from = max(cursor, told?.through ?? 0);
       final count = entries.fold(0, (n, e) => n + e.countSince(from));
       if (count == 0) continue;
-      final repeat = told != null && told.run == _run;
-      if (repeat && (!afterAction || told.repeats >= maxRepeatReplies)) continue;
       final first = entries.first;
-      news.add((
-        kind: first.isImage ? 'image' : first.kind.name,
-        summary: maskForReply(first.summary),
-        location: first.location,
-        count: count,
-        seq: entries.map((e) => e.seq).reduce(max),
-        repeat: repeat,
-      ));
+      final repeat = told != null && told.run == _run;
+      final counts = !repeat && !first.isImage;
+      if (counts && listed != null && fresh >= listed) {
+        more++;
+        final start = entries.map((e) => e.firstSeq).reduce(min) - 1;
+        heldFrom = heldFrom == null ? start : min(heldFrom, start);
+        continue;
+      }
+      if (counts) fresh++;
+      final seq = entries.map((e) => e.seq).reduce(max);
       if (repeat) {
+        told.through = seq;
+        if (told.repeats >= maxRepeatReplies) continue;
         told.repeats++;
       } else {
-        _told[key] = _Told(_run, news.last.seq);
+        _told[key] = _Told(_run, seq);
       }
+      news.add((
+        kind: first.isImage ? 'image' : first.kind.name,
+        summary: first.summary,
+        location: first.location,
+        count: count,
+        seq: seq,
+        repeat: repeat,
+      ));
     }
-    cursor = _feed.lastSeq;
-    return news;
+    cursor = heldFrom == null ? _feed.lastSeq : max(cursor, heldFrom);
+    return (errors: news, more: more);
   }
 }
-
-/// [text] with secrets and URL query values masked.
-String maskForReply(String text) =>
-    redactSecrets(text).replaceAllMapped(RegExp(r'''([?&][^=&\s#"'?]+=)[^&\s#"']+'''), (m) => '${m[1]}<redacted>');
