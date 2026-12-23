@@ -4,142 +4,155 @@ import 'dart:isolate';
 import 'package:path/path.dart' as p;
 
 import '../util/data_dir.dart';
-import '../util/network_env.dart';
+import 'install_store.dart';
+import 'launch_origin.dart' show launchingPubCache, pubCacheDir;
 import 'repo_layout.dart';
 import '../util/legacy_install.dart';
 import '../version.dart';
 
-/// `glint_network install` subcommand: AOT-builds this package's
-/// entrypoint via `dart build cli` (a relocatable bundle, since Dart 3.12's
-/// `dart compile exe` rejects packages with native build hooks like sqlite3)
-/// and points the JIT wrapper that `dart pub global activate` ships at the
-/// resulting native binary via an exec shim.
-///
-/// Why: the standard `pub global activate -s git URL` install ships a snapshot
-/// wrapper that re-runs `pub get` + recompiles on every spawn. Cold start is
-/// 1–2 seconds, which the MCP host's JSON-RPC handshake can race and mark
-/// the server as "Failed to connect" on first attach. AOT cuts startup to
-/// <100ms, no recompile, no flicker.
-///
-/// Resolves the source via `Platform.script.toFilePath()` — under the JIT
-/// wrapper that points at the activated source dir
-/// (`~/.pub-cache/git/glint_network-<hash>/bin/glint_network.dart`).
-/// Resolves the output via `Platform.executable` — under the wrapper that's
-/// the dart binary, so we instead derive the install target from the wrapper
-/// script's path (which IS the install location).
-///
-/// On success, writes a marker file `<data-dir>/.compiled` so the future
-/// `update` subcommand knows the user prefers an AOT binary and should
-/// re-compile after each `pub global activate`.
+/// `glint_network install`: builds a native server with `dart build cli` and points the pub launcher at it, so later starts need no source, snapshot or package config. `--background` is the server's own quiet install, `--if-needed` reuses a finished build, `--keep-launcher` only builds.
 Future<void> runInstall(List<String> args) async {
+  final background = args.contains('--background');
+  final cache = launchingPubCache() ?? pubCacheDir();
+  if (cache == null) {
+    io.stderr.writeln('glint_network install: could not find the pub cache. Set PUB_CACHE or HOME and retry.');
+    io.exitCode = 70;
+    return;
+  }
+  final store = InstallStore(cache);
+  final lock = await store.lock(wait: !background);
+  if (lock == null) return;
+  final log = background ? io.File(store.logPath).openWrite() : null;
+  void say(String line) => log == null ? io.stderr.writeln(line) : log.writeln(line);
+  try {
+    await _install(store, args, say, log);
+  } finally {
+    await log?.close();
+    lock.closeSync();
+  }
+}
+
+Future<void> _install(InstallStore store, List<String> args, void Function(String) say, io.IOSink? log) async {
+  final background = args.contains('--background');
+  final launcherBefore = store.readLauncher();
+  final stamp = store.stamp();
+  final previous = store.readState();
+  final built = previous?.executable;
+  final current = previous?.status == InstallState.installed &&
+      built != null &&
+      io.File(built).existsSync() &&
+      (previous!.stamp == stamp || InstallStore.isNative(launcherBefore ?? ''));
+  if (current && args.contains('--if-needed')) return;
+  if (background &&
+      (InstallStore.isNative(launcherBefore ?? '') || (previous?.backsOff(stamp, DateTime.now()) ?? false))) {
+    return;
+  }
+
+  final failures = previous?.stamp == stamp ? previous!.failures + 1 : 1;
+  InstallState state(String status, {String? executable, String? reason}) => InstallState(
+      status: status,
+      stamp: stamp,
+      at: DateTime.now(),
+      failures: status == InstallState.installed ? 0 : failures,
+      executable: executable,
+      reason: reason);
+  store.writeState(state(InstallState.building));
+  try {
+    final executable = await _build(store, say, log);
+    if (!args.contains('--keep-launcher')) {
+      _pointLaunchers(store, executable, launcherBefore, includeLegacy: !background && !args.contains('--if-needed'));
+      _writeCompiledMarker();
+    }
+    store.writeState(state(InstallState.installed, executable: executable));
+    store.deleteOtherBuilds(p.dirname(p.dirname(p.dirname(executable))));
+    say('glint_network install: done. Restart your MCP host to use the native server.');
+  } on Object catch (e) {
+    final reason = e is StateError ? e.message : '$e';
+    store.writeState(state(InstallState.failed, reason: reason));
+    say('glint_network install: $reason. The launcher at ${store.launcherPath} is unchanged.');
+    io.exitCode = 70;
+  }
+}
+
+/// Builds into its own folder under the store and returns the executable; a failed build leaves nothing in use.
+Future<String> _build(InstallStore store, void Function(String) say, io.IOSink? log) async {
   final source = _resolveSourcePath();
   if (source == null) {
-    io.stderr.writeln(
-      'glint_network install: could not locate the package source. '
-      'Platform.script="${io.Platform.script}". Run `dart pub global activate '
-      '$packageName` first, then `glint_network install` again.',
-    );
-    io.exitCode = 70;
-    return;
+    throw StateError('could not locate the package source; run `dart pub global activate $packageName` first');
   }
-
-  final outputs = _resolveOutputPaths();
-  if (outputs.isEmpty) {
-    io.stderr.writeln(
-      'glint_network install: could not resolve install output path. '
-      'Set PUB_CACHE or HOME and retry.',
-    );
-    io.exitCode = 70;
-    return;
-  }
-
-  // Dart 3.12 made `dart compile exe` reject packages with native build hooks
-  // (sqlite3 ships them), so we build a relocatable CLI bundle with
-  // `dart build cli` instead. That produces `<bundleDir>/bundle/bin/<exe>` plus
-  // a sibling `lib/` (libsqlite3.dylib) the exe finds via its own rpath. We
-  // then point the install target [output] at it with a tiny exec shim, so the
-  // MCP host config (which runs [output]) is unchanged.
-  final output = outputs.first;
-  final bundleDir = p.join(p.dirname(output), '.glint_network_aot');
-  final exePath = p.join(bundleDir, 'bundle', 'bin', p.basenameWithoutExtension(source));
-
-  io.stderr.writeln(
-    'glint_network install: building $source\n'
-    '                          to $bundleDir\n'
-    '(this takes ~10–20s; the resulting binary starts in <100ms).',
-  );
-
+  final buildDir = p.join(store.root, '$packageVersion-${DateTime.now().millisecondsSinceEpoch}');
+  final executable =
+      p.join(buildDir, 'bundle', 'bin', '${p.basenameWithoutExtension(source)}${io.Platform.isWindows ? '.exe' : ''}');
+  say('glint_network install: building $source to $buildDir (takes ~10-60s).');
+  final stage = io.Directory.systemTemp.createTempSync('glint_network_build_');
   try {
-    final old = io.Directory(bundleDir);
-    if (old.existsSync()) old.deleteSync(recursive: true);
-  } catch (_) {/* best-effort clean rebuild */}
+    final root = await _buildableRoot(source, stage.path, say, log);
+    await _runDart(['build', 'cli', '-t', p.join(root, 'bin', p.basename(source)), '-o', buildDir], root, say, log);
+  } finally {
+    try {
+      stage.deleteSync(recursive: true);
+    } on io.FileSystemException catch (_) {}
+  }
+  if (!io.File(executable).existsSync()) throw StateError('the build left no executable at $executable');
+  await _checkStorage(executable);
+  return executable;
+}
 
-  final String buildRoot;
-  try {
-    buildRoot = await _buildableRoot(source, p.dirname(output));
-  } on Object catch (e) {
-    io.stderr.writeln('glint_network install: could not prepare the source for building ($e).');
-    io.exitCode = 70;
-    return;
-  }
+/// Hidden command a fresh build runs to prove it starts and has SQLite.
+const String storageCheckCommand = 'check-storage';
 
-  final io.Process build;
-  try {
-    build = await io.Process.start(
-      'dart',
-      ['build', 'cli', '-t', p.join(buildRoot, 'bin', p.basename(source)), '-o', bundleDir],
-      workingDirectory: buildRoot,
-      mode: io.ProcessStartMode.inheritStdio,
-    );
-  } on io.ProcessException catch (e) {
-    io.stderr.writeln(
-      'glint_network install: failed to spawn `dart` (${e.message}). '
-      'Is the Dart SDK on your PATH? Install from https://dart.dev/get-dart, '
-      'verify with `which dart`, then retry.',
-    );
-    io.exitCode = 127;
-    return;
-  }
-  final exitCode = await build.exitCode;
-  if (exitCode != 0) {
-    io.stderr.writeln(
-      'glint_network install: dart build cli exited $exitCode. '
-      'See the dart output above. The JIT wrapper at $output is unchanged.',
-    );
-    io.exitCode = exitCode;
-    return;
-  }
-  if (!io.File(exePath).existsSync()) {
-    io.stderr.writeln(
-      'glint_network install: build succeeded but the expected binary '
-      'is missing at $exePath. The JIT wrapper at $output is unchanged.',
-    );
-    io.exitCode = 70;
-    return;
-  }
+Future<void> _checkStorage(String executable) async {
+  final check = await io.Process.start(executable, [storageCheckCommand]);
+  final errors = check.stderr.transform(io.systemEncoding.decoder).join();
+  check.stdout.drain<void>().ignore();
+  final code = await check.exitCode.timeout(const Duration(seconds: 60), onTimeout: () {
+    check.kill(io.ProcessSignal.sigkill);
+    return -1;
+  });
+  if (code == -1) throw StateError('the built server did not start within 60s');
+  if (code != 0) throw StateError('the built server cannot use SQLite (exit $code): ${await errors}');
+}
 
-  // Replace each install target with an exec shim at the bundle binary.
-  try {
-    for (final target in outputs) {
-      final legacy = p.basenameWithoutExtension(target) == legacyName;
-      io.File(target).writeAsStringSync(execShim(exePath, launchedAs: legacy ? legacyName : null));
-      await io.Process.run('chmod', ['0755', target]);
+/// The `dart` command beside the VM running us, else the one on PATH.
+String dartExecutable() {
+  if (isAotBuild) return 'dart';
+  final sibling = p.join(p.dirname(io.Platform.resolvedExecutable), io.Platform.isWindows ? 'dart.exe' : 'dart');
+  return io.File(sibling).existsSync() ? sibling : 'dart';
+}
+
+/// Runs `dart` with its output on our stderr or in [log], killing it if it hangs.
+Future<void> _runDart(List<String> args, String dir, void Function(String) say, io.IOSink? log) async {
+  final process = await io.Process.start(dartExecutable(), args, workingDirectory: dir);
+  void forward(List<int> bytes) => log == null ? io.stderr.add(bytes) : log.add(bytes);
+  final drained = Future.wait([
+    process.stdout.listen(forward).asFuture<void>(),
+    process.stderr.listen(forward).asFuture<void>(),
+  ]);
+  final code = await process.exitCode.timeout(const Duration(minutes: 10), onTimeout: () {
+    process.kill(io.ProcessSignal.sigkill);
+    return -1;
+  });
+  await drained.timeout(const Duration(seconds: 5), onTimeout: () => const []);
+  if (code != 0) throw StateError('dart ${args.take(2).join(' ')} exited $code');
+}
+
+/// Swaps each launcher for a script running [executable], by rename so a killed install leaves a working one.
+void _pointLaunchers(InstallStore store, String executable, String? before, {required bool includeLegacy}) {
+  if (store.readLauncher() != before) throw StateError('the launcher changed during the build');
+  final ext = io.Platform.isWindows ? '.bat' : '';
+  final legacy = p.join(store.pubCache, 'bin', '$legacyName$ext');
+  for (final target in [store.launcherPath, if (includeLegacy && io.File(legacy).existsSync()) legacy]) {
+    final text = store.readLauncher(target);
+    if (text != null && !InstallStore.isReplaceable(text)) {
+      if (target == legacy) continue;
+      throw StateError('$target was not written by pub for $packageName; run $executable directly');
     }
-  } catch (e) {
-    io.stderr.writeln(
-      'glint_network install: built the binary but could not write the '
-      'shim at $output ($e). Point your MCP host directly at:\n  $exePath',
-    );
-    io.exitCode = 70;
-    return;
+    final next = '$target.new-${io.pid}';
+    final shim = execShim(executable, launchedAs: target == legacy ? legacyName : null);
+    io.File(next).writeAsStringSync(shim.replaceFirst('\n', '\n# Package: $packageName\n'));
+    if (!io.Platform.isWindows) io.Process.runSync('chmod', ['0755', next]);
+    io.File(next).renameSync(target);
   }
-
-  _writeCompiledMarker();
-
-  io.stderr.writeln(
-    'glint_network install: done. Restart your MCP host to pick up '
-    'the native binary (sub-100ms startup, no more handshake races).',
-  );
 }
 
 /// Resolves the path to `bin/glint_network.dart` inside the currently-
@@ -156,7 +169,7 @@ String? _resolveSourcePath() {
 
   final installed = _installedPackageSource();
   if (installed != null) return installed;
-  final cache = _pubCacheDir();
+  final cache = (launchingPubCache() ?? pubCacheDir());
   if (cache == null) return null;
   final hosted =
       io.File(p.join(cache, 'hosted', 'pub.dev', '$packageName-$packageVersion', 'bin', 'glint_network.dart'));
@@ -178,41 +191,44 @@ String? _installedPackageSource() {
   }
 }
 
-/// A package root `dart build cli` can build [source] in: its own, inside a git checkout of the glint workspace, or a copy beside [outputDir] for a pub.dev install, whose pubspec names a workspace that is not there.
-Future<String> _buildableRoot(String source, String outputDir) async {
+/// A package root `dart build cli` can build [source] in: its own in a checkout, else a copy outside the pub cache, where pub refuses to work.
+Future<String> _buildableRoot(String source, String stageDir, void Function(String) say, io.IOSink? log) async {
   final root = p.dirname(p.dirname(source));
-  if (!io.File(p.join(root, 'pubspec.yaml'))
-          .readAsStringSync()
-          .contains(RegExp(r'^resolution:\s*workspace', multiLine: true)) ||
-      _hasWorkspaceRoot(root)) {
-    return root;
+  final workspace = _workspaceAbove(root);
+  final needsWorkspace = io.File(p.join(root, 'pubspec.yaml'))
+      .readAsStringSync()
+      .contains(RegExp(r'^resolution:\s*workspace', multiLine: true));
+  final cache = (launchingPubCache() ?? pubCacheDir());
+  final cached = cache != null && p.isWithin(cache, root);
+  if (!cached && (!needsWorkspace || workspace != null)) return root;
+  final staged = p.join(stageDir, 'src');
+  final packageDir = workspace == null ? staged : p.join(staged, p.relative(root, from: workspace));
+  if (workspace == null) {
+    _copyTree(io.Directory(root), io.Directory(staged));
+    final pubspec = io.File(p.join(staged, 'pubspec.yaml'));
+    pubspec.writeAsStringSync(
+        pubspec.readAsStringSync().replaceAll(RegExp(r'^resolution:\s*workspace\s*$', multiLine: true), ''));
+  } else {
+    _copyTree(io.Directory(p.join(workspace, 'packages')), io.Directory(p.join(staged, 'packages')));
+    io.File(p.join(workspace, 'pubspec.yaml')).copySync(p.join(staged, 'pubspec.yaml'));
   }
-  final staged = io.Directory(p.join(outputDir, '.glint_network_src'));
-  if (staged.existsSync()) staged.deleteSync(recursive: true);
-  _copyTree(io.Directory(root), staged);
-  final pubspec = io.File(p.join(staged.path, 'pubspec.yaml'));
-  pubspec.writeAsStringSync(
-      pubspec.readAsStringSync().replaceAll(RegExp(r'^resolution:\s*workspace\s*$', multiLine: true), ''));
-  final get = await io.Process.start('dart', ['pub', 'get'],
-      workingDirectory: staged.path, mode: io.ProcessStartMode.inheritStdio);
-  final code = await get.exitCode;
-  if (code != 0) throw StateError('dart pub get exited $code in ${staged.path}');
-  return staged.path;
+  await _runDart(['pub', 'get'], packageDir, say, log);
+  return packageDir;
 }
 
-/// Whether a directory above [root] holds the workspace pubspec that lists it.
-bool _hasWorkspaceRoot(String root) {
+/// The directory above [root] holding the workspace pubspec that lists it, or null.
+String? _workspaceAbove(String root) {
   var dir = p.dirname(root);
   for (var i = 0; i < 4; i++) {
     final pubspec = io.File(p.join(dir, 'pubspec.yaml'));
     if (pubspec.existsSync() && pubspec.readAsStringSync().contains(RegExp(r'^workspace:', multiLine: true))) {
-      return true;
+      return dir;
     }
     final parent = p.dirname(dir);
     if (parent == dir) break;
     dir = parent;
   }
-  return false;
+  return null;
 }
 
 void _copyTree(io.Directory from, io.Directory to) {
@@ -220,7 +236,7 @@ void _copyTree(io.Directory from, io.Directory to) {
   for (final entity in from.listSync(followLinks: false)) {
     final target = p.join(to.path, p.basename(entity.path));
     if (entity is io.Directory) {
-      if (p.basename(entity.path) == '.dart_tool') continue;
+      if (const {'.dart_tool', '.build', 'build', 'target'}.contains(p.basename(entity.path))) continue;
       _copyTree(entity, io.Directory(target));
     } else if (entity is io.File) {
       entity.copySync(target);
@@ -257,34 +273,6 @@ String? newestPubCacheSource(io.Directory gitDir) {
 /// A shell script that runs the native binary; [launchedAs] tells the server which command started it.
 String execShim(String exePath, {String? launchedAs}) => '#!/bin/sh\n'
     '${launchedAs == null ? '' : '$launchedAsEnv=$launchedAs '}exec "$exePath" "\$@"\n';
-
-/// The install targets: the `glint_network` wrapper, plus the `flutter_network_mcp` one when an older setup still launches through it.
-List<String> _resolveOutputPaths() {
-  final cache = _pubCacheDir();
-  if (cache == null) return const [];
-  final ext = io.Platform.isWindows ? '.bat' : '';
-  final legacy = p.join(cache, 'bin', '$legacyName$ext');
-  return [
-    p.join(cache, 'bin', 'glint_network$ext'),
-    if (io.File(legacy).existsSync()) legacy,
-  ];
-}
-
-/// Resolves `$PUB_CACHE`, falling back to `$HOME/.pub-cache` on POSIX or
-/// `$APPDATA/Pub/Cache` on Windows. Matches the dart-sdk default.
-String? _pubCacheDir() {
-  final env = networkEnv;
-  final override = env['PUB_CACHE'];
-  if (override != null && override.isNotEmpty) return override;
-  if (io.Platform.isWindows) {
-    final appData = env['APPDATA'];
-    if (appData == null || appData.isEmpty) return null;
-    return p.join(appData, 'Pub', 'Cache');
-  }
-  final home = env['HOME'];
-  if (home == null || home.isEmpty) return null;
-  return p.join(home, '.pub-cache');
-}
 
 /// Writes `<data-dir>/.compiled` (one-line ISO timestamp). Used by the
 /// `update` subcommand to know the user prefers an AOT binary after the

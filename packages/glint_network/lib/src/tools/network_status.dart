@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 
 import '../mock/mock_engine.dart';
 import '../config/capabilities.dart';
+import '../install/self_install.dart';
 import '../state/session.dart';
 import '../state/continuation.dart';
 import '../storage/captures_db.dart';
@@ -99,7 +100,7 @@ FutureOr<CallToolResult> networkStatus(
   ];
 
   final out = <String, Object?>{
-    'mcp': _buildMcpBlock(),
+    'mcp': {..._buildMcpBlock(), 'install': await installStatus()},
     'attachedCount': registry.attachedCount,
     'attached': attachedList,
     // RC4: apps that died while attached — their sessions auto-ended, so

@@ -45,6 +45,12 @@ enum ErrorKind {
   /// A rule that would let a write (not GET or HEAD) reach the real server. Recovery: answer it with a status or a fault.
   writeNotForwarded('write_not_forwarded'),
 
+  /// Another glint_network's live rule holds this method and endpoint. Recovery: remove it by id, or mock another one.
+  mockConflict('mock_conflict'),
+
+  /// SQLite could not be loaded, so nothing can be stored. Recovery: install the system library and restart.
+  storageUnavailable('storage_unavailable'),
+
   /// An unexpected failure with no more specific classification.
   internal('internal');
 

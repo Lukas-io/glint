@@ -64,4 +64,5 @@ The names used to start with `FLUTTER_NETWORK_MCP_`. Those still work: each is r
 | `GLINT_NETWORK_NO_USAGE=true` | Stop recording tool usage locally, and never share it. |
 | `GLINT_NETWORK_USAGE_GAP_MS` | Idle time after which a new usage turn starts (default 60000). |
 | `GLINT_NETWORK_NO_UPDATE_CHECK=true` | Don't check for a newer version at startup. |
-| `GLINT_NETWORK_NO_JIT_NUDGE=true` | Don't print the hint about running `glint_network install` for faster startup. |
+| `GLINT_NETWORK_NO_JIT_NUDGE=true` | Don't print the startup line about the background native build; it still runs. |
+| `GLINT_NETWORK_NO_AUTO_INSTALL=true` | Don't build a native server and replace the launcher after a `pub global activate` start. |
