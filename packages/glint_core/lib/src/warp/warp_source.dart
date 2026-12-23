@@ -1,5 +1,5 @@
 /// Bumped when the in-app interceptor changes, so a newer glint can tell it meets an older install.
-const warpVersion = 3;
+const warpVersion = 4;
 
 /// The service extension the installed interceptor answers on.
 const warpExtension = 'ext.glint.warp';
@@ -40,10 +40,10 @@ const _installTemplate = r"""
   final wraps = Expando<Map<String, dynamic>>();
   final held = <Map<String, dynamic>>[];
   final marked = Expando<bool>();
-  final flags = <String, bool>{'installed': false, 'skip': false, 'uncovered': false, 'creating': false};
-  final counts = <String, int>{'blocked': 0, 'unadopted': 0, 'zoned': 0, 'lapsed': 0, 'sweeps': 0, 'customClients': 0, 'overridesReplaced': 0};
+  final flags = <String, bool>{'installed': false, 'skip': false, 'uncovered': false, 'creating': false, 'expect': false};
+  final counts = <String, int>{'blocked': 0, 'unadopted': 0, 'zoned': 0, 'lapsed': 0, 'missed': 0, 'passFailed': 0, 'sweeps': 0, 'customClients': 0, 'overridesReplaced': 0};
   final skipHeaders = <String>{'host', 'connection', 'keep-alive', 'content-length', 'transfer-encoding', 'expect', 'te', 'proxy-connection', 'upgrade', 'accept-encoding'};
-  final box = <String, dynamic>{'server': null, 'scope': null, 'previous': null, 'hook': null, 'previousHook': null, 'timer': null, 'idle': 0};
+  final box = <String, dynamic>{'server': null, 'scope': null, 'previous': null, 'hook': null, 'previousHook': null, 'timer': null, 'idle': 0, 'passError': null};
 
   String keyOf(Uri u) {
     var host = u.host.toLowerCase();
@@ -102,7 +102,16 @@ const _installTemplate = r"""
     throw SocketException('glint mock ' + idAt(uri) + ' blocked: ' + why + ', so the request was not sent');
   }
 
+  void missed() {
+    if (!flags['expect']!) return;
+    flags['expect'] = false;
+    counts['missed'] = counts['missed']! + 1;
+  }
+
+  bool isWebSocket(HttpRequest r) => r.method == 'GET' && r.headers.value('upgrade')?.toLowerCase() == 'websocket';
+
   String proxyFromEnvironment(Uri uri, Map<String, String>? environment) {
+    if (!flags['skip']!) flags['expect'] = false;
     if (!flags['skip']! && writesAt(uri)) refuse(uri, 'unadopted', 'this HttpClient was made outside the HttpOverrides of glint and is not adopted yet');
     final previous = box['previous'] as HttpOverrides?;
     return previous == null ? _HttpClient._findProxyFromEnvironment(uri, environment) : previous.findProxyFromEnvironment(uri, environment);
@@ -114,6 +123,7 @@ const _installTemplate = r"""
     final weak = WeakReference<_HttpClient>(c);
     state['wrapper'] = (Uri uri) {
       final client = weak.target!;
+      if (!flags['skip']!) flags['expect'] = false;
       final original = state['original'] as String Function(Uri)?;
       final server = box['server'] as HttpServer?;
       if (!flags['skip']! && server != null) {
@@ -206,7 +216,9 @@ const _installTemplate = r"""
           return;
         }
         before(uri);
-        if (flags['skip']! || rulesAt(uri).isEmpty) return;
+        if (flags['skip']!) return;
+        missed();
+        if (rulesAt(uri).isEmpty) return;
         if (flags['uncovered']! || !identical(HttpOverrides._global, box['scope'])) {
           flags['uncovered'] = true;
           refuse(uri, 'blocked', 'the app replaced HttpOverrides, so glint cannot be sure it covers this client');
@@ -215,6 +227,10 @@ const _installTemplate = r"""
           refuse(uri, 'zoned', 'it ran inside HttpOverrides.runZoned or runWithHttpOverrides, where glint cannot verify the client');
         }
         rewrap();
+        if (writesAt(uri)) {
+          flags['expect'] = true;
+          scheduleMicrotask(missed);
+        }
       };
       _httpConnectionHook = box['hook'] as void Function(Uri);
     }
@@ -268,7 +284,7 @@ const _installTemplate = r"""
   }
 
   Future<void> forward(HttpRequest r, _HttpClient client) async {
-    final upgrade = r.headers.value('upgrade') != null;
+    final upgrade = isWebSocket(r);
     final logging = HttpClient._enableTimelineLogging;
     Future<HttpClientRequest> opening;
     HttpClient._enableTimelineLogging = false;
@@ -279,18 +295,25 @@ const _installTemplate = r"""
       flags['skip'] = false;
       HttpClient._enableTimelineLogging = logging;
     }
-    final q = await opening;
-    q.followRedirects = false;
-    q.headers.removeAll('user-agent');
-    r.headers.forEach((name, values) {
-      if (skipHeaders.contains(name) && !(upgrade && (name == 'upgrade' || name == 'connection'))) return;
-      for (final v in values) {
-        q.headers.add(name, v);
-      }
-    });
-    if (r.contentLength >= 0) q.contentLength = r.contentLength;
-    await q.addStream(r);
-    final s = await q.close();
+    HttpClientResponse s;
+    try {
+      final q = await opening;
+      q.followRedirects = false;
+      q.headers.removeAll('user-agent');
+      r.headers.forEach((name, values) {
+        if (skipHeaders.contains(name) && !(upgrade && (name == 'upgrade' || name == 'connection'))) return;
+        for (final v in values) {
+          q.headers.add(name, v);
+        }
+      });
+      if (r.contentLength >= 0) q.contentLength = r.contentLength;
+      await q.addStream(r);
+      s = await q.close();
+    } catch (e) {
+      counts['passFailed'] = counts['passFailed']! + 1;
+      box['passError'] = e.runtimeType.toString();
+      rethrow;
+    }
     if (upgrade && s.statusCode == HttpStatus.switchingProtocols) {
       r.response.statusCode = s.statusCode;
       r.response.reasonPhrase = s.reasonPhrase;
@@ -316,6 +339,8 @@ const _installTemplate = r"""
       }
     });
     r.response.contentLength = plain ? -1 : s.contentLength;
+    r.response.bufferOutput = false;
+    await r.response.flush();
     await r.response.addStream(s);
     await r.response.close();
   }
@@ -341,7 +366,7 @@ const _installTemplate = r"""
     final serverPort = (box['server'] as HttpServer?)?.port ?? 0;
     final client = clientFor(uri, localPort);
     try {
-      final upgrade = r.headers.value('upgrade') != null;
+      final upgrade = isWebSocket(r);
       if (!upgrade) r.response.persistentConnection = false;
       final rule = upgrade ? null : ruleFor(uri, method);
       if (rule != null && rule['expired'] == true) {
@@ -450,6 +475,11 @@ const _installTemplate = r"""
         rule['left'] = __LEASE__;
         rule['expired'] = false;
         rule['hits'] = rule['hits'] ?? 0;
+        for (final r in rules.values) {
+          if (r['key'] == key && r['method'] == rule['method'] && r['owner'] != rule['owner'] && r['expired'] != true) {
+            return ServiceExtensionResponse.error(ServiceExtensionResponse.extensionError, 'glint-taken ' + r['id']);
+          }
+        }
         final replaced = <String>[for (final r in rules.values) if (r['key'] == key && r['method'] == rule['method'] && r['id'] != rule['id']) r['id']];
         gone.remove(rule['id']);
         rules[rule['id']] = rule;
@@ -475,6 +505,7 @@ const _installTemplate = r"""
         'uncovered': flags['uncovered'],
         'clients': tracked.length,
         'counts': counts,
+        'passError': box['passError'],
         'gone': gone,
         'rules': [for (final r in rules.values) view(r)],
       }));

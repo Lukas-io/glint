@@ -19,6 +19,9 @@ enum WarpFailure {
 
   /// The interceptor answered with an error.
   rejected,
+
+  /// Another process's live rule holds the method and endpoint; the detail is that rule's id.
+  taken,
 }
 
 /// A failed call to the in-app interceptor.
@@ -44,6 +47,12 @@ class WarpState {
   bool get uncovered => json['uncovered'] == true;
   int get clients => json['clients'] as int? ?? 0;
   int count(String name) => ((json['counts'] as Map?)?[name] as int?) ?? 0;
+
+  /// Kind of the last error on a request passed through to the server.
+  String? get passError => json['passError'] as String?;
+
+  /// How long the heap walk of an adoption took, zero for other calls.
+  int get sweepMs => json['sweepMs'] as int? ?? 0;
 
   /// Why each rule that left the app did so: `removed`, `replaced` or `expired`.
   Map<String, String> get gone => (json['gone'] as Map?)?.cast<String, String>() ?? const {};
@@ -123,19 +132,21 @@ class WarpClient {
     }
   }
 
-  /// Hands every live `HttpClient` to the interceptor, which an override alone cannot reach.
+  /// Hands every live `HttpClient` to the interceptor; it walks the app's heap and pauses the app, so call it sparingly.
   Future<WarpState> adoptClients() async {
     final library = await _httpLibrary();
     final cls = (library.classes ?? const <ClassRef>[]).where((c) => c.name == '_HttpClient').firstOrNull;
     if (cls?.id == null) throw WarpException(WarpFailure.installFailed, 'dart:_http has no _HttpClient class.');
     final sweeps = (await call('prepare')).count('sweeps');
+    final walk = Stopwatch()..start();
     final list = await service.getInstancesAsList(isolateId, cls!.id!).timeout(callTimeout);
+    final sweepMs = walk.elapsedMilliseconds;
     await _evaluate(library.id!, warpAdoptSource, scope: {'clients': list.id!});
     final state = await call('list');
     if (state.count('sweeps') <= sweeps) {
       throw WarpException(WarpFailure.installFailed, 'The app did not run the adoption of its HTTP clients.');
     }
-    return state;
+    return WarpState({...state.json, 'sweepMs': sweepMs});
   }
 
   /// Calls one interceptor operation and returns its state.
@@ -147,7 +158,10 @@ class WarpClient {
     } on TimeoutException {
       throw WarpException(WarpFailure.unresponsive, 'The app did not answer within ${callTimeout.inSeconds}s.');
     } on RPCError catch (e) {
-      throw WarpException(WarpFailure.rejected, '${e.message} ${e.data?['details'] ?? ''}'.trim());
+      final details = '${e.message} ${e.data?['details'] ?? ''}'.trim();
+      final taken = RegExp(r'glint-taken ([\w-]+)').firstMatch(details);
+      if (taken != null) throw WarpException(WarpFailure.taken, taken[1]!);
+      throw WarpException(WarpFailure.rejected, details);
     }
   }
 
