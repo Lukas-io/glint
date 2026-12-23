@@ -4,6 +4,8 @@ Versions follow semver; before 1.0 a minor bump may break things.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-23
+
 - Adds `HelperStop`, a per-helper stop signal and grace period for `ProcessRegistry`.
 - Adds `ProcessRegistry.release` to stop tracking a helper without waiting for it.
 
