@@ -371,8 +371,7 @@ abstract class GlintTool {
     response = _warnSlept(start, response);
     response = _noteHelpers(helpersBefore, response);
     if (!(CallProgress.current?.abandoned ?? false)) {
-      response = addAppNews(session, target == null ? session.active ?? app : app, response,
-          afterAction: changesDevice(request.arguments ?? const {}));
+      response = addAppNews(session, target == null ? session.active ?? app : app, app, response);
     }
     logCall(session, request, response, start,
         app: app, call: call, failure: failure, helpers: await helperFields(start));

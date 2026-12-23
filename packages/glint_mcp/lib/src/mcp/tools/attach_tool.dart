@@ -1701,7 +1701,9 @@ class AttachTool extends GlintTool {
       }
     }
     onProgress?.call(0, 'running flutter run');
-    session.appFor(deviceId)?.expectExit();
+    final replaced = session.appFor(deviceId);
+    replaced?.expectExit();
+    var launched = false;
     final watcher = phone ? LocalNetworkPromptWatcher(deviceId) : null;
     try {
       final r = await launcher.launchApp(
@@ -1714,6 +1716,7 @@ class AttachTool extends GlintTool {
             : {'FLUTTER_XCODE_DEVELOPMENT_TEAM': signing.team},
         whileWaiting: watcher?.check,
       );
+      launched = true;
       session.registerLaunchedApp(deviceId, r.process);
       if (signing != null) rememberTeam(signing.team);
       await watcher?.afterLaunch();
@@ -1753,6 +1756,7 @@ class AttachTool extends GlintTool {
         ],
       ));
     } finally {
+      replaced?.settleExit(failed: !launched);
       await watcher?.close();
     }
   }

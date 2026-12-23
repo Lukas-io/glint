@@ -195,7 +195,15 @@ class MediaTool extends GlintTool {
     final args = request.arguments ?? const {};
     final op = args['op'] as String?;
     final phases = PhaseReporter(_progressSink(session, request));
-    if (op == 'permission' || argBool(args, 'relaunch') == true) session.active?.expectExit();
+    final endsApp = argBool(args, 'relaunch') == true ||
+        (op == 'permission' && const {'deny', 'reset', 'limited'}.contains(args['action']));
+    return expectingExit(endsApp ? session.active : null, () => _dispatch(session, request, op, phases),
+        failed: (r) => r.isError);
+  }
+
+  Future<StructuredResponse> _dispatch(
+      GlintSession session, CallToolRequest request, String? op, PhaseReporter phases) async {
+    final args = request.arguments ?? const {};
     try {
       return switch (op) {
         'seed' => await _seed(session, args, phases),

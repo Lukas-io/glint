@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:glint_core/glint_core.dart' show redactSecrets;
+
 import 'app_alert.dart';
 import 'app_log_buffer.dart';
 
@@ -80,6 +82,11 @@ class FlutterErrorEntry {
         'seq': seq,
       };
 }
+
+/// [text] with secrets, URL credentials and URL query values masked; mask before cutting, or a cut secret slips through.
+String maskForReply(String text) => redactSecrets(text)
+    .replaceAllMapped(RegExp(r'''([a-zA-Z][a-zA-Z0-9+.\-]*://)[^/\s"'<>]+@'''), (m) => '${m[1]}<redacted>@')
+    .replaceAllMapped(RegExp(r'''([?&][^=&\s#"'?]+=)[^&\s#"']+'''), (m) => '${m[1]}<redacted>');
 
 /// Where an occurrence was read from: Flutter's `Flutter.Error` events, glint's in-app error hooks or the app's console output.
 enum FlutterErrorChannel { structured, agent, log }
@@ -227,7 +234,7 @@ class FlutterErrorFeed {
   }
 
   static String tidy(String s) {
-    final one = s.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final one = maskForReply(s.replaceAll(RegExp(r'\s+'), ' ').trim());
     return one.length > summaryLimit ? '${one.substring(0, summaryLimit - 1)}…' : one;
   }
 
