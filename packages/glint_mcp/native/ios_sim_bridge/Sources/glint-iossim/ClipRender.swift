@@ -9,17 +9,17 @@ enum ClipRender {
         let path: String
         let start: Double
         let duration: Double
-        let note: String?
+        var note: String?
     }
 
     struct Range: Decodable {
-        let source: Int
+        var source: Int
         var from: Double
         var to: Double
     }
 
     struct Touch: Decodable {
-        let source: Int
+        var source: Int
         let t: Double
         let points: [[Double]]
     }
@@ -28,9 +28,9 @@ enum ClipRender {
         let title: String
         let height: Double
         let scale: Double
-        let sources: [Source]
-        let ranges: [Range]
-        let touches: [Touch]
+        var sources: [Source]
+        var ranges: [Range]
+        var touches: [Touch]
     }
 
     struct Cut {
@@ -85,12 +85,14 @@ enum ClipRender {
     static let band = 48.0
     static let minCut = 1.0
     static let labelFor = 1.5
+    static let finalHold = 1.2
 
     static func seconds(_ s: Double) -> CMTime { CMTime(seconds: s, preferredTimescale: 600) }
 
     static func run(plan url: URL, out: URL) throws {
-        let plan = try JSONDecoder().decode(Plan.self, from: Data(contentsOf: url))
-        let videos = try plan.sources.map(Video.init)
+        var plan = try JSONDecoder().decode(Plan.self, from: Data(contentsOf: url))
+        let sourceCount = plan.sources.count
+        let (videos, readable) = load(&plan)
         var pieces = assemble(plan, videos)
         let composition = AVMutableComposition()
         guard !pieces.isEmpty, let first = videos.first,
@@ -108,7 +110,7 @@ enum ClipRender {
             let video = videos[range.source]
             pieces[i].at = CMTimeGetSeconds(cursor)
             let begin = cursor
-            cursor = try append(range, of: video, to: track, at: cursor)
+            cursor = try append(range, of: video, to: track, at: cursor, hold: i == pieces.count - 1 ? finalHold : 0)
 
             let scale = min(width / video.size.width, (height - band) / video.size.height)
             let place = CGAffineTransform(scaleX: scale, y: scale).concatenating(CGAffineTransform(
@@ -167,10 +169,12 @@ enum ClipRender {
             throw TouchOverlay.Failure.exportFailed(export.error?.localizedDescription ?? "status \(export.status.rawValue)")
         }
 
+        let skipped = sourceCount - videos.count
         let report: [String: Any] = [
             "done": true,
             "duration": total,
-            "pieces": pieces.map { ["source": $0.range.source, "from": $0.range.from, "to": $0.range.to, "at": $0.at] },
+            "pieces": pieces.map { ["source": readable[$0.range.source], "from": $0.range.from, "to": $0.range.to, "at": $0.at] },
+            "skipped": skipped,
             "cuts": pieces.compactMap { p in p.cut.map { ["at": p.at, "seconds": $0.seconds, "changed": $0.changed] } },
             "touches": drawn,
             "dropped": plan.touches.count - drawn,
@@ -179,8 +183,42 @@ enum ClipRender {
         print(String(decoding: json, as: UTF8.self))
     }
 
-    /// Inserts [range] at [cursor], holding the last frame for any part past the end of the recording; returns the new end.
-    static func append(_ range: Range, of video: Video, to track: AVMutableCompositionTrack, at cursor: CMTime) throws -> CMTime {
+    /// Opens the recordings that can be read and renumbers [plan] to them; also returns each one's index in the original plan.
+    static func load(_ plan: inout Plan) -> ([Video], [Int]) {
+        var videos: [Video] = []
+        var readable: [Int] = []
+        var lost = false
+        for (index, var source) in plan.sources.enumerated() {
+            if lost { source.note = "part unreadable" }
+            guard let video = try? Video(source) else {
+                lost = true
+                continue
+            }
+            lost = false
+            videos.append(video)
+            readable.append(index)
+        }
+        plan.sources = videos.map { $0.source }
+        plan.ranges = plan.ranges.compactMap { range in
+            var range = range
+            guard let index = readable.firstIndex(of: range.source) else { return nil }
+            range.source = index
+            return range
+        }
+        plan.touches = plan.touches.compactMap { touch in
+            var touch = touch
+            guard let index = readable.firstIndex(of: touch.source) else { return nil }
+            touch.source = index
+            return touch
+        }
+        if plan.ranges.isEmpty, let first = videos.first {
+            plan.ranges = [Range(source: 0, from: 0, to: max(0.1, min(1.5, first.source.duration)))]
+        }
+        return (videos, readable)
+    }
+
+    /// Inserts [range] at [cursor], holding the last frame for any part past the end of the recording and for [hold] more; returns the new end.
+    static func append(_ range: Range, of video: Video, to track: AVMutableCompositionTrack, at cursor: CMTime, hold: Double) throws -> CMTime {
         var end = cursor
         let recorded = min(range.to, video.length) - range.from
         if recorded > 0.001 {
@@ -188,10 +226,11 @@ enum ClipRender {
             try track.insertTimeRange(slice, of: video.track, at: end)
             end = end + slice.duration
         }
-        let held = range.to - max(range.from, video.length)
+        let held = max(range.to - max(range.from, video.length), 0) + hold
         if held > 0.001 {
             let frame = seconds(min(1.0 / 60, video.length))
-            let slice = CMTimeRange(start: video.track.timeRange.end - frame, duration: frame)
+            let last = min(seconds(max(range.to, 1.0 / 60)), video.track.timeRange.end)
+            let slice = CMTimeRange(start: last - frame, duration: frame)
             try track.insertTimeRange(slice, of: video.track, at: end)
             track.scaleTimeRange(CMTimeRange(start: end, duration: frame), toDuration: seconds(held))
             end = end + seconds(held)
@@ -278,17 +317,18 @@ enum ClipRender {
         parent.addSublayer(strip)
         parent.addSublayer(text(title, x: 14, width: canvas.width * 0.6 - 14, alignment: .left))
 
-        for piece in pieces {
+        for (i, piece) in pieces.enumerated() {
             guard let cut = piece.cut else { continue }
             var words: [String] = []
             if cut.seconds >= minCut { words.append("\(Int(cut.seconds.rounded())) s cut") }
+            if cut.changed { words.append("screen changed") }
             if let note = cut.note { words.append(note) }
             if words.isEmpty { continue }
-            let label = text(words.joined(separator: " · "), x: canvas.width * 0.35, width: canvas.width * 0.65 - 14,
-                             alignment: .right)
+            let label = text(words.joined(separator: " · "), x: 14, width: canvas.width - 28, alignment: .right)
             label.backgroundColor = CGColor(gray: 0.1, alpha: 1)
             label.opacity = 0
-            let until = piece.at + labelFor
+            let next = i + 1 < pieces.count ? pieces[i + 1].at : total
+            let until = min(piece.at + labelFor, next - 0.002)
             label.add(TouchOverlay.track("opacity", [(piece.at - 0.001, 0.0), (piece.at, 1.0), (until, 1.0), (until + 0.001, 0.0)],
                                          total: total), forKey: "show")
             parent.addSublayer(label)
@@ -315,7 +355,13 @@ enum ClipRender {
         let used = CTLineGetTypographicBounds(line, nil, nil, nil)
         context.textPosition = CGPoint(x: alignment == .right ? max(width - used, 0) : 0, y: 8)
         CTLineDraw(line, context)
-        layer.contents = context.makeImage()
+        let image = context.makeImage()
+        layer.contents = image
+        if alignment == .right, let image = image {
+            let shown = min(used + 12, width)
+            layer.contents = image.cropping(to: CGRect(x: max(Double(image.width) - shown, 0), y: 0, width: shown, height: 30))
+            layer.frame = CGRect(x: x + width - shown, y: 9, width: shown, height: 30)
+        }
         return layer
     }
 }
