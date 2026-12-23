@@ -69,14 +69,14 @@ void main() {
 
     test('round-trip allowed + denied via write + load', () {
       AutoAttachConfig.set(
-        allowed: ['eats_mobile', 'eats_driver'],
+        allowed: ['shop_app', 'shop_driver'],
         denied: ['iPhone 7'],
       );
       expect(AutoAttachConfig.writeToFile(), isTrue);
       // Reset in-memory state.
       AutoAttachConfig.set(allowed: const [], denied: const []);
       final loaded = AutoAttachConfig.loadFromFile();
-      expect(loaded.allowed, ['eats_mobile', 'eats_driver']);
+      expect(loaded.allowed, ['shop_app', 'shop_driver']);
       expect(loaded.denied, ['iPhone 7']);
     });
 

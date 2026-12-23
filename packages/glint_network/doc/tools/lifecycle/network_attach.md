@@ -54,7 +54,7 @@ Success:
 ```json
 {
   "attached": true,
-  "summary": "Attached to eats_mobile, capturing HTTP+sockets+logs into session 14.",
+  "summary": "Attached to shop_app, capturing HTTP+sockets+logs into session 14.",
   "scope": {"sessionId": 14, "appName": "...", "isLive": true},
   "appName": "...",
   "vmServiceUri": "http://127.0.0.1:54450/abc=/",
@@ -79,9 +79,9 @@ Already attached (success, nothing new started):
 {
   "attached": true,
   "alreadyAttached": true,
-  "summary": "Already attached to eats_mobile in session 14; reusing it, nothing new was started.",
-  "scope": {"sessionId": 14, "appName": "eats_mobile", "isLive": true},
-  "appName": "eats_mobile",
+  "summary": "Already attached to shop_app in session 14; reusing it, nothing new was started.",
+  "scope": {"sessionId": 14, "appName": "shop_app", "isLive": true},
+  "appName": "shop_app",
   "vmServiceUri": "http://127.0.0.1:54450/abc=/",
   "liveSessionId": 14,
   "attachedCount": 1,
@@ -148,7 +148,7 @@ Other errors: no app name matches (`apps` lists what is visible), the DTD has no
 Single-app happy path:
 ```
 > network_status
-< {attachedCount:0, knownApps:[{name:"eats_mobile", uri:"ws://..."}]}
+< {attachedCount:0, knownApps:[{name:"shop_app", uri:"ws://..."}]}
 > network_attach
 < {attached:true, liveSessionId:14}
 ```

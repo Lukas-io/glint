@@ -13,7 +13,7 @@ void main() {
     });
 
     test('a project path keeps only what follows lib/', () {
-      const input = '/Users/lukasio/StudioProjects/some_client_app/lib/main.dart';
+      const input = '/Users/me/projects/some_client_app/lib/main.dart';
       expect(redactPath(input, home: ''), '<project>/lib/main.dart');
     });
 

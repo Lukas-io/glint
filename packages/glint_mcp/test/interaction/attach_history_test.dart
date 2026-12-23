@@ -87,11 +87,11 @@ void main() {
     history
         .record(_rec('acme_pay', 'd1', projectDir: '/Users/x/StudioProjects/acme_pay', at: DateTime(2026, 6, 21, 9)));
     history
-        .record(_rec('eats', 'd2', projectDir: '/Users/x/StudioProjects/eats_mobile', at: DateTime(2026, 6, 21, 11)));
+        .record(_rec('eats', 'd2', projectDir: '/Users/x/StudioProjects/shop_app', at: DateTime(2026, 6, 21, 11)));
     expect(history.find(null)?.appKey, 'eats');
     expect(history.find('true')?.appKey, 'eats');
     expect(history.find('acme_pay')?.appKey, 'acme_pay');
-    expect(history.find('eats_mobile')?.appKey, 'eats'); // projectDir basename
+    expect(history.find('shop_app')?.appKey, 'eats'); // projectDir basename
     expect(history.find('nope'), isNull);
   });
 
