@@ -116,10 +116,20 @@ class DbCapManager {
       );
     }
 
+    if (vacuumError == null) {
+      lastEviction?.remove('vacuumFailed');
+      lastEviction?.remove('nextStep');
+    }
+
     final droppedAnything = evicted.bodies > 0 || evicted.logs > 0 || sessionsDropped > 0;
     if (!droppedAnything) {
       if (vacuumError != null) {
-        lastEviction = {...?lastEviction, ...result.toJson()};
+        final json = result.toJson();
+        lastEviction = {
+          ...lastEviction ?? json,
+          'vacuumFailed': json['vacuumFailed'],
+          'nextStep': json['nextStep'],
+        };
         return result;
       }
       // Over cap, but everything left belongs to an attached session — we never

@@ -1,8 +1,11 @@
-/// `body_fetch_attempts` marker for a body the size cap removed; negative so older builds still read it as `unavailable`.
-const int evictedBodyMarker = -1;
+/// Why a stored body was removed; kept per side as two bits each of a negative `body_fetch_attempts`, which older builds read as `unavailable`.
+const int evictedBody = 1;
 
-/// `body_fetch_attempts` marker for a body `bodies_purge` removed.
-const int purgedBodyMarker = -2;
+/// Removed by `bodies_purge`.
+const int purgedBody = 2;
+
+/// Bit position of [which] inside the negated marker.
+int removalShift(String which) => which == 'request' ? 0 : 2;
 
 /// Merged into a tool reply as `bodyStatus`: `stored`, `empty`, `pending`, `evicted`, `purged` or `unavailable` (not stored, cause unknown); [settled] means no process still captures the session.
 Map<String, Object?> bodyStatusFor({
@@ -18,20 +21,22 @@ Map<String, Object?> bodyStatusFor({
   final attempts = row['body_fetch_attempts'] as int? ?? 0;
 
   if (size == 0) return const {'bodyStatus': 'empty'};
-  if (attempts == evictedBodyMarker) {
+  final removed = attempts < 0 ? (-attempts >> removalShift(which)) & 3 : 0;
+  if (removed == evictedBody) {
     return const {
       'bodyStatus': 'evicted',
       'reason': 'Removed by the database size cap to make room.',
       'nextStep': 'Reproduce the request to capture it again; GLINT_NETWORK_MAX_DB_BYTES raises the cap.',
     };
   }
-  if (attempts == purgedBodyMarker) {
+  if (removed == purgedBody) {
     return const {
       'bodyStatus': 'purged',
       'reason': 'Removed by bodies_purge.',
       'nextStep': 'Reproduce the request to capture it again.',
     };
   }
+  if (attempts < 0 && (size == null || size < 0)) return const {'bodyStatus': 'empty'};
   final bodiless = row['method'] == 'HEAD' || row['status_code'] == 304;
   if (fetched && (bodiless || size == null || size < 0)) return const {'bodyStatus': 'empty'};
   if (!fetched && attempts == 0 && !settled) return const {'bodyStatus': 'pending'};

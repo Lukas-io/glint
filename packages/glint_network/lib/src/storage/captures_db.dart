@@ -521,6 +521,15 @@ class CapturesDao {
     return text == null || text.isEmpty ? null : utf8.encode(text);
   }
 
+  /// The sides of a request that can still be read, from a body row or from indexed text.
+  Set<String> readableSides(int sessionId, String vmId) => {
+        for (final which in const ['request', 'response'])
+          if (_db.select('SELECT 1 FROM http_bodies WHERE session_id=? AND vm_id=? AND which=? AND size > 0',
+                  [sessionId, vmId, which]).isNotEmpty ||
+              getIndexedText(sessionId, vmId, which) != null)
+            which,
+      };
+
   void upsertSocket(
     int sessionId,
     SocketStatistic s, {
@@ -1664,19 +1673,26 @@ class CapturesDao {
   /// Drops bodies and their indexed text for matching requests, keeping the rows and URLs; [olderThanMs] matches requests of the same session that started before it.
   ({int purged, int textPurged, Set<int> sessions}) purgeBodies({int? sessionId, int? olderThanMs}) => transaction(() {
         final (where, params, _) = _bodyPurgeWhere(sessionId, olderThanMs);
-        final withBodies = _db.select('SELECT DISTINCT session_id, vm_id FROM http_bodies$where', params);
+        final withBodies = _db.select('SELECT DISTINCT session_id, vm_id, which FROM http_bodies$where', params);
         final textOnly = _indexedTextWithoutBody(sessionId, olderThanMs);
         final before = _db.select('SELECT COUNT(*) AS n FROM http_bodies$where', params).first['n'] as int;
         _db.execute('DELETE FROM http_bodies$where', params);
-        final targets = [
-          for (final t in [...withBodies, ...textOnly]) (t['session_id'] as int, t['vm_id'] as String),
-        ];
-        _forgetBodies(targets, purgedBodyMarker);
+        final targets = <(int, String), Set<String>>{};
+        for (final t in withBodies) {
+          targets.putIfAbsent((t['session_id'] as int, t['vm_id'] as String), () => {}).add(t['which'] as String);
+        }
+        for (final t in textOnly) {
+          targets.putIfAbsent((t['session_id'] as int, t['vm_id'] as String), () => {}).addAll([
+            if (t['has_request'] == 1) 'request',
+            if (t['has_response'] == 1) 'response',
+          ]);
+        }
+        _forgetBodies(targets, purgedBody);
         _db.execute('DELETE FROM http_search WHERE rowid NOT IN (SELECT rowid FROM http_search_map)');
         return (
           purged: before,
           textPurged: textOnly.length,
-          sessions: {for (final (sid, _) in targets) sid},
+          sessions: {for (final (sid, _) in targets.keys) sid},
         );
       });
 
@@ -1696,7 +1712,8 @@ class CapturesDao {
       params.add(olderThanMs * 1000);
     }
     return _db.select(
-      'SELECT m.session_id AS session_id, m.vm_id AS vm_id '
+      "SELECT m.session_id AS session_id, m.vm_id AS vm_id, s.content_request <> '' AS has_request, "
+      "s.content_response <> '' AS has_response "
       'FROM http_search_map m JOIN http_search s ON s.rowid = m.rowid '
       "WHERE (s.content_request <> '' OR s.content_response <> '') "
       'AND NOT EXISTS (SELECT 1 FROM http_bodies b WHERE b.session_id = m.session_id AND b.vm_id = m.vm_id)'
@@ -1705,24 +1722,24 @@ class CapturesDao {
     );
   }
 
-  /// Marks [requests] as having lost their bodies for the reason in [marker] and blanks their indexed body text, keeping the URL.
-  void _forgetBodies(Iterable<(int, String)> requests, int marker) {
-    final unfetch = _db.prepare(
-      'UPDATE http_requests SET bodies_fetched=0, body_fetch_attempts=? WHERE session_id=? AND vm_id=?',
-    );
-    final unindex = _db.prepare(
-      "UPDATE http_search SET content_request='', content_response='' "
-      'WHERE rowid IN (SELECT rowid FROM http_search_map '
-      'WHERE session_id=? AND vm_id=?)',
-    );
-    try {
-      for (final (sid, vmId) in requests) {
-        unfetch.execute([marker, sid, vmId]);
-        unindex.execute([sid, vmId]);
+  /// Records that the given sides of each request were removed for [reason] and blanks that indexed text, keeping the URL.
+  void _forgetBodies(Map<(int, String), Set<String>> requests, int reason) {
+    for (final MapEntry(key: (sid, vmId), value: sides) in requests.entries) {
+      final mask = sides.fold(0, (bits, which) => bits | 3 << removalShift(which));
+      final marks = sides.fold(0, (bits, which) => bits | reason << removalShift(which));
+      _db.execute(
+        'UPDATE http_requests SET bodies_fetched=0, '
+        'body_fetch_attempts=-((MAX(-body_fetch_attempts, 0) & ~?) | ?) WHERE session_id=? AND vm_id=?',
+        [mask, marks, sid, vmId],
+      );
+      for (final which in sides) {
+        final column = which == 'request' ? 'content_request' : 'content_response';
+        _db.execute(
+          "UPDATE http_search SET $column='' WHERE $column <> '' AND rowid IN "
+          '(SELECT rowid FROM http_search_map WHERE session_id=? AND vm_id=?)',
+          [sid, vmId],
+        );
       }
-    } finally {
-      unfetch.close();
-      unindex.close();
     }
   }
 
@@ -1827,7 +1844,7 @@ class CapturesDao {
     _db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
     final tempStore = _db.select('PRAGMA temp_store').first['temp_store'] as int;
     // The bundled SQLite defaults temp files to memory, which would hold a whole copy of the DB in RAM.
-    _db.execute('PRAGMA temp_store = FILE');
+    if (!CapturesDatabase.instance.isEphemeral) _db.execute('PRAGMA temp_store = FILE');
     try {
       _db.execute('VACUUM');
     } finally {
@@ -1856,20 +1873,20 @@ class CapturesDao {
     final notIn = _notInClause('b.session_id', protectedSessionIds);
     return transaction(() {
       final rows = _db.select(
-        'SELECT b.rowid AS rid, b.session_id AS sid, b.vm_id AS vid, b.size AS sz '
+        'SELECT b.rowid AS rid, b.session_id AS sid, b.vm_id AS vid, b.which AS which, b.size AS sz '
         'FROM http_bodies b JOIN http_requests r '
         '  ON b.session_id = r.session_id AND b.vm_id = r.vm_id '
         '${notIn.isEmpty ? '' : 'WHERE $notIn '}'
         'ORDER BY r.start_us ASC, b.session_id, b.vm_id',
       );
       final rowids = <int>[];
-      final touched = <(int, String)>{};
+      final touched = <(int, String), Set<String>>{};
       var freed = 0;
       for (final row in rows) {
         final request = (row['sid'] as int, row['vid'] as String);
-        if (freed >= targetBytes && !touched.contains(request)) break;
+        if (freed >= targetBytes && !touched.containsKey(request)) break;
         rowids.add(row['rid'] as int);
-        touched.add(request);
+        touched.putIfAbsent(request, () => {}).add(row['which'] as String);
         freed += (row['sz'] as int?) ?? 0;
       }
       final delete = _db.prepare('DELETE FROM http_bodies WHERE rowid=?');
@@ -1880,11 +1897,11 @@ class CapturesDao {
       } finally {
         delete.close();
       }
-      _forgetBodies(touched, evictedBodyMarker);
+      _forgetBodies(touched, evictedBody);
       return (
         dropped: rowids.length,
         bytesFreed: freed,
-        sessions: {for (final (sid, _) in touched) sid},
+        sessions: {for (final (sid, _) in touched.keys) sid},
       );
     });
   }
