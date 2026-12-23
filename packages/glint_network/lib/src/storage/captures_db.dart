@@ -301,7 +301,10 @@ class CapturesDao {
       '  request_headers_json=excluded.request_headers_json, '
       '  response_headers_json=excluded.response_headers_json, '
       '  has_error=excluded.has_error, '
-      '  redirects_json=COALESCE(excluded.redirects_json, redirects_json)',
+      '  redirects_json=COALESCE(excluded.redirects_json, redirects_json), '
+      '  bodies_fetched=CASE WHEN end_us IS NULL AND excluded.end_us IS NOT NULL THEN 0 ELSE bodies_fetched END, '
+      '  body_fetch_attempts=CASE WHEN end_us IS NULL AND excluded.end_us IS NOT NULL '
+      '    THEN MIN(body_fetch_attempts, 0) ELSE body_fetch_attempts END',
       [
         sessionId,
         r.id,
@@ -356,6 +359,31 @@ class CapturesDao {
       return true;
     } on FormatException {
       return false;
+    }
+  }
+
+  /// Waits up to [within] for the write lock without blocking other calls; false when another writer, like the one-time compaction, still holds it.
+  Future<bool> waitUntilWritable(Duration within) async {
+    final until = DateTime.now().add(within);
+    while (!_writable()) {
+      if (DateTime.now().isAfter(until)) return false;
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+    return true;
+  }
+
+  bool _writable() {
+    final timeout = _db.select('PRAGMA busy_timeout').first.values.first as int;
+    _db.execute('PRAGMA busy_timeout = 0');
+    try {
+      _db.execute('BEGIN IMMEDIATE');
+      _db.execute('ROLLBACK');
+      return true;
+    } on sql.SqliteException catch (e) {
+      if (e.resultCode == 5 || e.resultCode == 6) return false;
+      rethrow;
+    } finally {
+      _db.execute('PRAGMA busy_timeout = $timeout');
     }
   }
 
@@ -486,9 +514,9 @@ class CapturesDao {
   /// tagging stay NULL. The writer falls back to the first known isolate.
   /// (Record-typed alias so the public DAO surface stays explicit.)
   ///
-  /// Complete requests (`end_us` set) are always eligible. Response-incomplete
-  /// requests become eligible once they are older than [staleBeforeUs] and
-  /// still under [maxAttempts]; this rescues chunked / gzip responses the
+  /// Requests are eligible while under [maxAttempts]: complete ones (`end_us`
+  /// set) at once, response-incomplete ones once they are older than
+  /// [staleBeforeUs]. This rescues chunked / gzip responses the
   /// dart:io profiler never marks complete, without spinning forever on
   /// genuinely body-less or transport-invisible ones. Pass `staleBeforeUs:
   /// null` to restore the legacy "complete rows only" behaviour.
@@ -502,13 +530,12 @@ class CapturesDao {
     final rows = _db.select(
       'SELECT vm_id, isolate_id, (end_us IS NOT NULL) AS is_complete '
       'FROM http_requests '
-      'WHERE session_id=? AND bodies_fetched=0 AND ('
+      'WHERE session_id=? AND bodies_fetched=0 AND body_fetch_attempts < ? AND ('
       '  end_us IS NOT NULL '
-      '  OR (? IS NOT NULL AND start_us IS NOT NULL AND start_us < ? '
-      '      AND body_fetch_attempts < ?)'
+      '  OR (? IS NOT NULL AND start_us IS NOT NULL AND start_us < ?)'
       ') '
-      'ORDER BY (end_us IS NULL), COALESCE(end_us, start_us) ASC LIMIT ?',
-      [sessionId, staleBeforeUs, staleBeforeUs, maxAttempts, limit],
+      'ORDER BY body_fetch_attempts, (end_us IS NULL), COALESCE(end_us, start_us) ASC LIMIT ?',
+      [sessionId, maxAttempts, staleBeforeUs, staleBeforeUs, limit],
     );
     return [
       for (final r in rows)
@@ -543,11 +570,11 @@ class CapturesDao {
     );
   }
 
-  /// Records a failed/empty backfill attempt for a response-incomplete request
-  /// so [pendingBodyFetches] eventually stops re-polling it.
+  /// Records a failed or empty backfill attempt so [pendingBodyFetches] stops re-polling it; a removed body keeps its reason and leaves the queue.
   void bumpBodyFetchAttempt(int sessionId, String vmId) {
     _db.execute(
-      'UPDATE http_requests SET body_fetch_attempts = MAX(body_fetch_attempts, 0) + 1 '
+      'UPDATE http_requests SET bodies_fetched = CASE WHEN body_fetch_attempts < 0 THEN 1 ELSE bodies_fetched END, '
+      'body_fetch_attempts = CASE WHEN body_fetch_attempts < 0 THEN body_fetch_attempts ELSE body_fetch_attempts + 1 END '
       'WHERE session_id=? AND vm_id=?',
       [sessionId, vmId],
     );

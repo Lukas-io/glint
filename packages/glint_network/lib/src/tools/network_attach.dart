@@ -12,6 +12,7 @@ import '../state/log_buffer.dart';
 import '../state/session.dart';
 import '../storage/capture_writer.dart';
 import '../storage/captures_db.dart';
+import '../storage/database.dart';
 import '../vm/dtd_probe.dart';
 import '../vm/log_stream.dart';
 import '../vm/native_log_source.dart';
@@ -108,6 +109,9 @@ int _maxAttachFromEnv() {
   if (parsed > 32) return 32;
   return parsed;
 }
+
+/// Short enough that the answer still arrives inside the per-tool deadline.
+const _writeLockWait = Duration(seconds: 10);
 
 /// Attach targets currently being connected. Auto-attach, the migration
 /// watcher and a manual call can all race for the same app; the first one
@@ -224,7 +228,19 @@ Future<Map<String, Object?>> performAttach({
   }
   String? resolvedKey;
   int? createdSid;
+  registry.attaching++;
   try {
+    if (CapturesDatabase.isOpen && !await CapturesDao().waitUntilWritable(_writeLockWait)) {
+      return {
+        'error': 'captures.db is busy: it is being compacted once after an upgrade, or another process is writing it.',
+        'errorKind': ErrorKind.timeout.wire,
+        'retryable': true,
+        'nextSteps': const [
+          'network_attach again in a minute; compacting a large database takes about that long',
+          'db_stats — bodyStorage.sharing says what the database is doing',
+        ],
+      };
+    }
     return await _performAttachLocked(
       session: session,
       registry: registry,
@@ -244,6 +260,7 @@ Future<Map<String, Object?>> performAttach({
       onSessionCreated: (sid) => createdSid = sid,
     );
   } finally {
+    registry.attaching--;
     inFlight.release(requestKey);
     if (resolvedKey != null) inFlight.release(resolvedKey!);
     final sid = createdSid;

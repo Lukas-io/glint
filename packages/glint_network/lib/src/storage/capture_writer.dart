@@ -437,7 +437,7 @@ class CaptureWriter {
       _reportStoreFailure(entry.vmId, e);
       return !_canRetry(e);
     } catch (_) {
-      if (!entry.isComplete) _dao.bumpBodyFetchAttempt(sid, entry.vmId);
+      _dao.bumpBodyFetchAttempt(sid, entry.vmId);
     }
     return true;
   }

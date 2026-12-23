@@ -112,7 +112,8 @@ class BodyStore {
   /// Shrinks the file once after the conversion, on another isolate, and only while nothing captures into it.
   Future<void> _compact(String path, CapturesDao dao) async {
     if (dao.bodiesCompacted || _compactRetry.waiting) return;
-    if (SessionRegistry.instance.attached.isNotEmpty || dao.sessionsCapturedElsewhere().isNotEmpty) {
+    final registry = SessionRegistry.instance;
+    if (registry.attaching > 0 || registry.attached.isNotEmpty || dao.sessionsCapturedElsewhere().isNotEmpty) {
       status = 'on; the file is compacted once nothing is capturing';
       return;
     }
