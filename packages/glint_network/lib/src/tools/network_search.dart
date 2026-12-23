@@ -11,6 +11,7 @@ import '../util/scope.dart';
 import 'error_kind.dart';
 import '../util/suggest.dart';
 import 'result.dart';
+import '../util/mocked.dart';
 
 final networkSearchTool = Tool(
   name: 'network_search',
@@ -91,13 +92,16 @@ FutureOr<CallToolResult> networkSearch(CallToolRequest request) async {
           );
 
     final matches = <Map<String, Object?>>[];
+    final dao = CapturesDao();
     for (final r in rows) {
+      final stored = dao.getHttpRequest(r['session_id'] as int, '${r['vm_id']}');
       matches.add({
         'sessionId': r['session_id'],
         'id': r['vm_id'],
         if (r['method'] != null) 'method': r['method'],
         if (r['url'] != null) 'url': r['url'],
         if (r['status_code'] != null) 'statusCode': r['status_code'],
+        if (stored == null ? null : mockMarkerOfRow(stored) case final mocked?) 'mocked': mocked,
         if (r['snippet'] != null) 'snippet': r['snippet'],
         if (r['rank'] != null) 'rank': r['rank'],
       });

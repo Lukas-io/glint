@@ -11,6 +11,8 @@ import 'database.dart';
 import '../util/searchable_text.dart';
 import '../util/body_decoder.dart';
 import '../util/secret_redactor.dart';
+import '../util/mocked.dart';
+import 'package:glint_core/glint_core.dart' show warpMockHeader;
 
 /// Typed accessors for the captures database. Holds no state of its own —
 /// all calls go directly through [CapturesDatabase.instance].
@@ -255,14 +257,19 @@ class CapturesDao {
     String? isolateId,
   }) {
     final secretNames = storeSecrets() ? const <String>{} : _cachedRedactedHeaderSet();
+    final marker = mockMarkerOf(r);
     final headersReq = r.request != null && !r.request!.hasError
         ? jsonEncode(redactHeaderValues(r.request!.headers ?? {}, secretNames))
-        : null;
+        : marker == null
+            ? null
+            : jsonEncode({
+                warpMockHeader: [marker]
+              });
     final headersResp = r.response != null && !r.response!.hasError
         ? jsonEncode(redactHeaderValues(r.response!.headers ?? {}, secretNames))
         : null;
-    final contentType =
-        _firstHeader(r.response?.headers, 'content-type') ?? _firstHeader(r.request?.headers, 'content-type');
+    final contentType = _firstHeader(r.response?.headers, 'content-type') ??
+        _firstHeader(r.request?.hasError == true ? null : r.request?.headers, 'content-type');
     // D7/F22: dart:io collapses a followed redirect chain into ONE profile
     // entry; the hops live in response.redirects. Persist them so
     // network_get can show the chain and HAR export can fill redirectURL.

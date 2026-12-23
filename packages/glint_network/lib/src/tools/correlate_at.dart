@@ -8,6 +8,7 @@ import '../util/scope.dart';
 import 'error_kind.dart';
 import 'logs_tail.dart' show truncateMessage;
 import 'result.dart';
+import '../util/mocked.dart';
 
 final correlateAtTool = Tool(
   name: 'correlate_at',
@@ -201,6 +202,7 @@ Map<String, Object?> _requestEntry(Map<String, Object?> r, int anchorMs) {
     'method': r['method'],
     'url': r['url'],
     if (r['status_code'] != null) 'statusCode': r['status_code'],
+    if (mockMarkerOfRow(r) case final mocked?) 'mocked': mocked,
     if (durUs != null) 'durationMs': durUs ~/ 1000,
     if (r['isolate_id'] != null) 'isolateId': r['isolate_id'],
   };

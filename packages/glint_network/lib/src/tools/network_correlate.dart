@@ -9,6 +9,7 @@ import '../storage/plaintext_index.dart';
 import '../util/filters.dart';
 import 'error_kind.dart';
 import 'result.dart';
+import '../util/mocked.dart';
 
 const int _kMaxSessions = 8;
 const int _kPerSessionHardMax = 500;
@@ -187,6 +188,7 @@ FutureOr<CallToolResult> networkCorrelate(CallToolRequest request) async {
       if (row['method'] != null) 'method': row['method'],
       if (row['url'] != null) 'url': row['url'],
       if (row['status_code'] != null) 'statusCode': row['status_code'],
+      if (mockMarkerOfRow(row) case final mocked?) 'mocked': mocked,
       if (startUs != null) 'startTimeMs': startUs ~/ 1000,
       if (row['snippet'] != null) 'snippet': row['snippet'],
     });

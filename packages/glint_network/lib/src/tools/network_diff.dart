@@ -10,6 +10,7 @@ import '../util/scope.dart';
 import 'error_kind.dart';
 import 'result.dart';
 import 'body_fetch.dart';
+import '../util/mocked.dart';
 
 final networkDiffTool = Tool(
   name: 'network_diff',
@@ -206,9 +207,9 @@ String _buildSummary({
   required bool bodyComparable,
 }) {
   final aDesc = '${a['method']} ${_shortUrl(a['url'])}'
-      ' → ${a['status_code'] ?? "n/a"}';
+      ' → ${a['status_code'] ?? "n/a"}${mockMarkerOfRow(a) == null ? "" : " (mocked)"}';
   final bDesc = '${b['method']} ${_shortUrl(b['url'])}'
-      ' → ${b['status_code'] ?? "n/a"}';
+      ' → ${b['status_code'] ?? "n/a"}${mockMarkerOfRow(b) == null ? "" : " (mocked)"}';
   final diffs = <String>[];
   if (statusChanged) diffs.add('status');
   if (methodChanged) diffs.add('method');
@@ -231,6 +232,7 @@ Map<String, Object?> _summary(Map<String, Object?> r) {
     'method': r['method'],
     'url': r['url'],
     if (r['status_code'] != null) 'statusCode': r['status_code'],
+    if (mockMarkerOfRow(r) case final mocked?) 'mocked': mocked,
     if (dur != null) 'durationMs': dur ~/ 1000,
   };
 }

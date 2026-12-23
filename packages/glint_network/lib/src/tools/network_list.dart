@@ -16,6 +16,7 @@ import '../util/scope.dart';
 import '../util/token_budget.dart';
 import 'error_kind.dart';
 import 'result.dart';
+import '../util/mocked.dart';
 
 final networkListTool = Tool(
   name: 'network_list',
@@ -557,6 +558,7 @@ Map<String, Object?> liveSummary(HttpProfileRequest r) {
     if (!reqErr) ...sizeFields(r.request?.contentLength, key: 'requestContentLength', unknownKey: 'requestSizeKnown'),
     ...sizeFields(r.response?.contentLength, key: 'responseContentLength', unknownKey: 'responseSizeKnown'),
     if (ct != null) 'responseContentType': ct,
+    if (mockMarkerOf(r) case final mocked?) 'mocked': mocked,
     if (reqErr || respErr) 'hasError': true,
     if (reqErr || respErr) 'error': r.request?.error ?? r.response?.error,
   };
@@ -581,6 +583,7 @@ Map<String, Object?> _historySummary(Map<String, Object?> r) {
     ...sizeFields(r['response_size'] as int?, key: 'responseContentLength', unknownKey: 'responseSizeKnown'),
     if (r['content_type'] != null) 'responseContentType': r['content_type'],
     if (r['isolate_id'] != null) 'isolateId': r['isolate_id'],
+    if (mockMarkerOfRow(r) case final mocked?) 'mocked': mocked,
     if ((r['has_error'] as int? ?? 0) != 0) 'hasError': true,
   };
 }

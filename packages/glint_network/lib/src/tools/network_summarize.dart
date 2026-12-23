@@ -9,6 +9,7 @@ import '../util/guidance.dart';
 import 'error_kind.dart';
 import '../util/suggest.dart';
 import 'result.dart';
+import '../util/mocked.dart';
 
 final networkSummarizeTool = Tool(
   name: 'network_summarize',
@@ -185,6 +186,7 @@ class _Bucket {
   final String template;
 
   int count = 0;
+  int mockedCount = 0;
   int errorCount = 0;
   int inFlight = 0;
   final Map<int, int> statusDist = {};
@@ -192,6 +194,7 @@ class _Bucket {
 
   void add(Map<String, Object?> row) {
     count++;
+    if (mockMarkerOfRow(row) != null) mockedCount++;
     final status = row['status_code'] as int?;
     if (status != null) {
       statusDist[status] = (statusDist[status] ?? 0) + 1;
@@ -226,6 +229,7 @@ class _Bucket {
       'host': host,
       'pathTemplate': template,
       'count': count,
+      if (mockedCount > 0) 'mocked': mockedCount,
       'statusDist': statusOut,
       'p50LatencyMs': p50,
       'p95LatencyMs': p95,

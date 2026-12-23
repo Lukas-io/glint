@@ -6,6 +6,7 @@ import '../util/body_decoder.dart';
 import 'captures_db.dart';
 import '../util/secret_redactor.dart';
 import 'database.dart';
+import '../util/mocked.dart';
 
 /// Exports a session to HAR 1.2 (JSON) or NDJSON. Returns the path written.
 class HarExporter {
@@ -41,7 +42,9 @@ class HarExporter {
       try {
         sink.writeln(jsonEncode({'type': 'session', ...session}));
         for (final r in requests) {
-          sink.writeln(jsonEncode({'type': 'request', ..._redactRow(r, redactNames)}));
+          final mocked = mockMarkerOfRow(r);
+          sink.writeln(
+              jsonEncode({'type': 'request', if (mocked != null) 'mocked': mocked, ..._redactRow(r, redactNames)}));
         }
         await sink.flush();
       } finally {
@@ -84,7 +87,9 @@ class HarExporter {
     final reqContentType = _firstHeader(reqHeaders, 'content-type');
     final respContentType = _firstHeader(respHeaders, 'content-type');
 
+    final mocked = mockMarkerOfRow(r);
     return {
+      if (mocked != null) 'comment': 'MOCKED by glint ($mocked), not a server response',
       'startedDateTime': startUs == null
           ? '1970-01-01T00:00:00.000Z'
           : DateTime.fromMicrosecondsSinceEpoch(startUs).toUtc().toIso8601String(),

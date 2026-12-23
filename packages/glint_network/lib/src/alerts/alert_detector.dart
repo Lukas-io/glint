@@ -5,6 +5,7 @@ import '../util/http_classify.dart';
 import '../util/http_timing.dart';
 import 'alert_rules.dart';
 import 'signature.dart';
+import '../util/mocked.dart';
 
 /// Evaluates capture events against [AlertRules] and writes any alerts that
 /// fire into the DB. Idempotent — relies on the UNIQUE(session_id, kind,
@@ -20,6 +21,7 @@ class AlertDetector {
   void forHttpRequest(int sessionId, HttpProfileRequest r) {
     final id = r.id;
     final status = r.response?.statusCode;
+    final mocked = mockMarkerOf(r) == null ? '' : ' [mocked]';
     final hasError = (r.request?.hasError ?? false) || (r.response?.hasError ?? false);
 
     // D7/F21: a successful WebSocket upgrade (101) leaves dart:io's error
@@ -27,7 +29,7 @@ class AlertDetector {
     // by the WebSocket layer — that is NOT a request failure. Don't alarm.
     if (hasError && _rules.httpErrorEnabled && !isBenignUpgradeError(r)) {
       final msg = r.response?.error ?? r.request?.error ?? 'dart:io error';
-      final title = '${r.method} ${displayUrl(r.uri)} — request failed';
+      final title = '${r.method} ${displayUrl(r.uri)} — request failed$mocked';
       _dao.insertAlert(
         sessionId: sessionId,
         severity: 'error',
@@ -42,7 +44,7 @@ class AlertDetector {
 
     if (status != null) {
       if (status >= 500 && status <= 599 && _rules.http5xxEnabled) {
-        final title = '$status on ${r.method} ${_compact(Uri.parse(displayUrl(r.uri)))}';
+        final title = '$status on ${r.method} ${_compact(Uri.parse(displayUrl(r.uri)))}$mocked';
         final host = Uri.tryParse(displayUrl(r.uri))?.host ?? '';
         final storm = host.isNotEmpty &&
             _dao.recentAlertOccurrences(
@@ -63,7 +65,7 @@ class AlertDetector {
           sourceId: id,
         );
       } else if (status >= 400 && status <= 499 && _rules.http4xxEnabled) {
-        final title = '$status on ${r.method} ${_compact(Uri.parse(displayUrl(r.uri)))}';
+        final title = '$status on ${r.method} ${_compact(Uri.parse(displayUrl(r.uri)))}$mocked';
         _dao.insertAlert(
           sessionId: sessionId,
           severity: 'warning',
@@ -83,7 +85,7 @@ class AlertDetector {
     if (_rules.httpSlowEnabled && exchangeMs != null) {
       final ms = exchangeMs;
       if (ms > _rules.slowThresholdMs) {
-        final title = '${ms}ms on ${r.method} ${_compact(Uri.parse(displayUrl(r.uri)))}';
+        final title = '${ms}ms on ${r.method} ${_compact(Uri.parse(displayUrl(r.uri)))}$mocked';
         _dao.insertAlert(
           sessionId: sessionId,
           severity: 'warning',
