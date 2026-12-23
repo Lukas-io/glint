@@ -17,17 +17,20 @@ String? launchingPubCache() {
   return cache != null && _isPathActivated(cache, script) ? cache : null;
 }
 
-/// A path activation runs the checkout's own file; only `pub global run` passes an absolute `--packages`.
+/// A path activation runs the checkout's file or its snapshot; only `pub global run` passes an absolute `--packages`.
 bool _isPathActivated(String cache, String script) {
   final global = p.join(cache, 'global_packages', packageName);
   final lock = io.File(p.join(global, 'pubspec.lock'));
-  if (!script.endsWith('.dart') || !lock.existsSync()) return false;
+  if (!lock.existsSync()) return false;
   if (!packageArguments().any((a) => p.isAbsolute(a.substring('--packages='.length)))) return false;
   final text = lock.readAsStringSync();
   if (!text.contains('source: path')) return false;
   final path = RegExp(r'^\s+path: "?([^"\n]+)"?\s*$', multiLine: true).firstMatch(text)?.group(1);
   if (path == null) return false;
-  return p.equals(p.normalize(p.join(global, path)), p.dirname(p.dirname(p.normalize(script))));
+  final root = p.normalize(p.join(global, path));
+  final snapshots = p.join('.dart_tool', 'pub', 'bin', packageName);
+  final at = p.normalize(script).indexOf('${p.separator}$snapshots${p.separator}');
+  return at < 0 ? p.equals(root, p.dirname(p.dirname(p.normalize(script)))) : p.isWithin(script.substring(0, at), root);
 }
 
 /// The `--packages` option this process was started with, to hand to a child Dart process.
