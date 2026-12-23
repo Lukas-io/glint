@@ -377,7 +377,7 @@ abstract class GlintTool {
 
   static StructuredResponse _hintCamera(AppSession? app, StructuredResponse response) {
     if (app == null || (CallProgress.current?.abandoned ?? false)) return response;
-    final step = app.cameraHint.take(app.device);
+    final step = app.cameraHint.take(app.device, bundleId: app.bundleId);
     return step == null ? response : response.copyWith(nextSteps: [...response.nextSteps, step]);
   }
 

@@ -346,10 +346,12 @@ class GetSceneTool extends GlintTool {
         surface.startsWith('app "') ||
         surface.startsWith('native screen "');
     final read = listed && !wholeScreen ? classifySurface(scene, owner: surface) : null;
+    final shown = listed ? NativeSceneReader.renderAsText(scene).trimRight() : null;
+    if (shown != null) session.active?.cameraHint.see(shown.split('\n'));
     return StructuredResponse(
       summary: [
         '--- device mode: ${surface ?? 'nothing readable'} ---',
-        if (listed) NativeSceneReader.renderAsText(scene).trimRight(),
+        if (shown != null) shown,
       ].join('\n'),
       warnings: [if (reader.lastReadProblem != null) reader.lastReadProblem!],
       nextSteps: [
