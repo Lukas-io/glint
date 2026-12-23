@@ -195,6 +195,14 @@ class MediaTool extends GlintTool {
     final args = request.arguments ?? const {};
     final op = args['op'] as String?;
     final phases = PhaseReporter(_progressSink(session, request));
+    final endsApp = argBool(args, 'relaunch') == true || op == 'permission';
+    return expectingExit(endsApp ? session.active : null, () => _dispatch(session, request, op, phases),
+        failed: (r) => r.isError);
+  }
+
+  Future<StructuredResponse> _dispatch(
+      GlintSession session, CallToolRequest request, String? op, PhaseReporter phases) async {
+    final args = request.arguments ?? const {};
     try {
       return switch (op) {
         'seed' => await _seed(session, args, phases),
@@ -245,6 +253,18 @@ class MediaTool extends GlintTool {
           summary: summary, errorKind: GlintErrorKind.invalidArgument, detail: detail, nextSteps: nextSteps);
 
   StructuredResponse _missingTool(MissingHostTool e, String? op) {
+    final lacks = e.lacks;
+    if (lacks != null) {
+      return StructuredResponse.error(
+        summary: 'media ${op ?? ''} needs the $lacks, which the installed ${e.binary} lacks'.replaceAll('  ', ' '),
+        errorKind: GlintErrorKind.unsupportedToolchain,
+        detail: e.toString(),
+        nextSteps: const [
+          'brew install ffmpeg-full, put `brew --prefix ffmpeg-full`/bin first on PATH, restart glint, then retry',
+          'or pass an image or video file as source: it needs no test card',
+        ],
+      );
+    }
     final steps = switch (e.binary) {
       'ffmpeg' || 'ffprobe' => [
           'brew install ffmpeg (ffprobe comes with it), then retry',
@@ -717,6 +737,15 @@ class MediaTool extends GlintTool {
     return (state: _PickerState.closed, surface: surface, problem: null);
   }
 
+  /// Whether the attached app lost its connection just after a permission change, which the system does by ending it.
+  Future<bool> _endedBy(AppSession? app, MediaDevice device, String appId) async {
+    if (app == null || app.deviceMode || !device.isIos || app.bundleId != appId) return false;
+    for (var i = 0; i < 20 && !app.droppedOnPurpose; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    return app.droppedOnPurpose;
+  }
+
   Future<StructuredResponse> _permission(GlintSession session, Map<String, Object?> args) async {
     final permission = args['permission'] as String?;
     final action = args['action'] as String?;
@@ -740,11 +769,15 @@ class MediaTool extends GlintTool {
         'reset' => 'reset (the app will ask again)',
         _ => 'set to limited'
       };
+      final ended = await _endedBy(session.active, device, appId);
       return StructuredResponse(
-        summary: '$permission $verb for $appId on ${device.id}',
-        warnings: [if (done.caution != null) done.caution!],
-        nextSteps: const ['get_scene, then drive the flow that uses it'],
+        summary: '$permission $verb for $appId on ${device.id}${ended ? '; the system ended the app to apply it' : ''}',
+        warnings: [if (done.caution != null && !ended) done.caution!],
+        nextSteps: [
+          if (ended) 'attach launch:"$appId" to open it again' else 'get_scene, then drive the flow that uses it',
+        ],
         data: {
+          if (ended) 'appEnded': true,
           'permission': permission,
           'action': action,
           'appId': appId,

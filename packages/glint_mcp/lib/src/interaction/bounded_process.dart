@@ -11,7 +11,7 @@ import 'backend.dart';
 import 'result.dart';
 
 export '../observability/process_tree.dart' show killProcessTree;
-export 'package:glint_core/glint_core.dart' show HelperLife, OnRunning;
+export 'package:glint_core/glint_core.dart' show HelperLife, HelperStop, OnRunning;
 
 /// The cap for a child process whose site names none.
 const Duration kDefaultProcessTimeout = Duration(seconds: 30);
@@ -47,7 +47,11 @@ class ProcessTimeoutError extends BackendFailure {
   static String _tail(String s) => s.trim().length <= 200 ? s.trim() : '…${s.trim().substring(s.trim().length - 200)}';
 }
 
-/// Runs a child process with a hard cap: on timeout the process and its direct children are killed and a [ProcessTimeoutError] names the command and [phase]. Same result as [Process.run], plus the phase shows in heartbeats and the call's timeout reply.
+/// [output] from a command that carried the typed [text], hidden whole when it echoes it.
+String withoutTyped(String output, String text) =>
+    text.length >= 3 && output.contains(text) ? '(hidden: it echoed the typed text)' : output;
+
+/// Runs a child process with a hard cap: on timeout the process and its direct children are killed and a [ProcessTimeoutError] names the command and [phase]. Same result as [Process.run], plus the phase shows in heartbeats and the call's timeout reply. Pass [shown] when [arguments] hold a secret: only [shown] is ever described, and no output is quoted.
 Future<ProcessResult> runBounded(
   String executable,
   List<String> arguments, {
@@ -58,13 +62,20 @@ Future<ProcessResult> runBounded(
   Encoding? stdoutEncoding = systemEncoding,
   Encoding? stderrEncoding = systemEncoding,
   List<String> hints = const [],
+  List<String>? shown,
 }) async {
   CallProgress.checkAlive();
-  final command = describeCommand(executable, arguments);
+  final command = describeCommand(executable, shown ?? arguments);
   final label = phase ?? command;
   return CallProgress.during(label, key: usageProcessKey(executable, phase), () async {
-    final process = ProcessRegistry.instance.track(
-        await Process.start(executable, arguments, environment: environment, workingDirectory: workingDirectory));
+    final Process started;
+    try {
+      started =
+          await Process.start(executable, arguments, environment: environment, workingDirectory: workingDirectory);
+    } on ProcessException catch (e) {
+      throw ProcessException(executable, shown ?? arguments, e.message, e.errorCode);
+    }
+    final process = ProcessRegistry.instance.track(started);
     final call = CallProgress.current;
     call?.registerProcess(process, label);
     process.stdin.close().ignore();
@@ -80,8 +91,8 @@ Future<ProcessResult> runBounded(
         command: command,
         phase: label,
         timeout: timeout,
-        partialStdout: out.decode(systemEncoding) as String,
-        partialStderr: err.decode(systemEncoding) as String,
+        partialStdout: shown == null ? out.decode(systemEncoding) as String : '',
+        partialStderr: shown == null ? err.decode(systemEncoding) as String : '',
         hints: hints,
       );
     } finally {
@@ -118,6 +129,7 @@ Future<Process> startHelper(
   String? label,
   Map<String, String>? environment,
   String? workingDirectory,
+  HelperStop stopWith = const HelperStop(),
 }) async {
   CallProgress.checkAlive();
   final process = await ProcessRegistry.instance.start(
@@ -130,6 +142,7 @@ Future<Process> startHelper(
     onRunning: onRunning,
     environment: environment,
     workingDirectory: workingDirectory,
+    stopWith: stopWith,
   );
   return _ownedByCall(process, label ?? describeCommand(executable, arguments));
 }
@@ -153,9 +166,10 @@ Future<ProcessResult> runCapped(
   List<String> arguments, {
   required Duration timeout,
   String? phase,
+  List<String>? shown,
 }) =>
     identical(run, boundedRun)
-        ? runBounded(executable, arguments, timeout: timeout, phase: phase)
+        ? runBounded(executable, arguments, timeout: timeout, phase: phase, shown: shown)
         : run(executable, arguments);
 
 /// A short readable name for a command line: the tool and its first arguments.

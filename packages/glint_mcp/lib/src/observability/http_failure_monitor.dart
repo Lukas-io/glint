@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:vm_service/vm_service.dart';
 
 import 'app_alert.dart';
+import 'flutter_error_feed.dart';
 
 /// Reads one app's dart:io HTTP profile on a timer and raises an [AppAlert] for each request that failed (4xx, 5xx or a transport error); runs only while something holds it.
 class HttpFailureMonitor {
@@ -35,15 +36,18 @@ class HttpFailureMonitor {
   bool _preparing = false;
   bool _polling = false;
   int _holds = 0;
+  int _passive = 0;
 
   /// Why requests cannot be read right now, null while they can.
   String? unavailable;
 
   bool get running => _timer != null;
 
-  /// Starts polling for one more holder and returns why it cannot read requests, null when it can.
-  Future<String?> acquire() async {
+  /// Starts polling for one more holder and returns why it cannot read requests, null when it can; without [enable] it never turns recording on.
+  Future<String?> acquire({bool enable = true}) async {
     _holds++;
+    if (!enable) _passive++;
+    if (enable && _passive > 0) _baselined.clear();
     if (_holds > 1) return unavailable;
     _cursors.clear();
     _baselined.clear();
@@ -56,9 +60,24 @@ class HttpFailureMonitor {
     return note;
   }
 
-  void release() {
+  /// Whether the app already records its requests, asked without turning anything on.
+  Future<bool> alreadyOn() async {
+    final service = _service();
+    if (service == null || !_live()) return false;
+    try {
+      for (final id in await _discover(service)) {
+        if ((await service.httpEnableTimelineLogging(id).timeout(_callLimit)).enabled) return true;
+      }
+    } on Object {
+      return false;
+    }
+    return false;
+  }
+
+  void release({bool enabled = true}) {
     if (_holds == 0) return;
     _holds--;
+    if (!enabled && _passive > 0) _passive--;
     if (_holds > 0) return;
     _timer?.cancel();
     _timer = null;
@@ -66,6 +85,7 @@ class HttpFailureMonitor {
 
   void dispose() {
     _holds = 0;
+    _passive = 0;
     _timer?.cancel();
     _timer = null;
   }
@@ -106,6 +126,7 @@ class HttpFailureMonitor {
   }
 
   Future<void> _enableLogging(VmService service, String isolateId) async {
+    if (_holds <= _passive) return;
     try {
       final state = await service.httpEnableTimelineLogging(isolateId).timeout(_callLimit);
       if (!state.enabled) await service.httpEnableTimelineLogging(isolateId, true).timeout(_callLimit);
@@ -194,13 +215,13 @@ class HttpFailureMonitor {
     final end = r.response?.endTime ?? r.endTime;
     final duration = end?.difference(r.startTime).inMilliseconds;
     final url = describeUrl(r.uri);
-    final what = error != null ? 'failed: ${_clip(error, 120)}' : '$status';
+    final what = error != null ? 'failed: ${_clip(maskForReply(error), 120)}' : '$status';
     return AppAlert(AlertKind.http, 'http', '${r.method} $url $what', {
       'method': r.method,
       'url': url,
       if (status != null) 'status': status,
       if (duration != null) 'durationMs': duration,
-      if (error != null) 'error': _clip(error, 200),
+      if (error != null) 'error': _clip(maskForReply(error), 200),
     });
   }
 

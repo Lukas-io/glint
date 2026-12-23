@@ -2,6 +2,8 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
+import '../observability/flutter_error_feed.dart';
+
 /// The watch events of one glint process: an append-only JSON-lines file a shell monitor can tail, plus a recent-events ring for clients that poll.
 class WatchEventLog {
   WatchEventLog({required this.dir, int? ownPid, this.maxFileBytes = 1 << 20, this.retained = 500})
@@ -35,6 +37,7 @@ class WatchEventLog {
       Directory(dir).createSync(recursive: true);
       final file = File(path);
       if (!file.existsSync()) file.createSync();
+      _ownerOnly(path);
       _bytes = file.lengthSync();
       _pruneStale();
     } on Object catch (e) {
@@ -45,7 +48,11 @@ class WatchEventLog {
   /// Stamps [fields] with the next seq and a UTC time, writes the line and returns the event.
   Map<String, Object?> append(Map<String, Object?> fields) {
     open();
-    final event = <String, Object?>{'seq': ++_seq, 'ts': DateTime.now().toUtc().toIso8601String(), ...fields};
+    final event = <String, Object?>{
+      'seq': ++_seq,
+      'ts': DateTime.now().toUtc().toIso8601String(),
+      for (final MapEntry(:key, :value) in fields.entries) key: _masked(value),
+    };
     _ring.add(event);
     while (_ring.length > retained) {
       _ring.removeFirst();
@@ -74,11 +81,27 @@ class WatchEventLog {
   void _write(String line) {
     try {
       if (_bytes + line.length > maxFileBytes) _rotate();
-      File(path).writeAsStringSync(line, mode: FileMode.append);
+      final file = File(path);
+      if (!file.existsSync()) {
+        file.createSync();
+        _ownerOnly(path);
+      }
+      file.writeAsStringSync(line, mode: FileMode.append);
       _bytes += line.length;
     } on Object catch (e) {
       fileError = '$e';
     }
+  }
+
+  static Object? _masked(Object? value) => switch (value) {
+        String() => maskForReply(value),
+        List() => [for (final v in value) _masked(v)],
+        Map() => {for (final MapEntry(:key, value: v) in value.entries) '$key': _masked(v)},
+        _ => value,
+      };
+
+  static void _ownerOnly(String path) {
+    if (!Platform.isWindows) Process.runSync('chmod', ['600', path]);
   }
 
   void _rotate() {

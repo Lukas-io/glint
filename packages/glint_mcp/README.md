@@ -20,6 +20,16 @@ dart run bin/glint.dart --help
 
 On iOS the server drives the simulator through the `glint-iossim` bridge in `native/ios_sim_bridge`. Build it with `swift build -c release`, or let glint download the prebuilt one on the first iOS attach.
 
+## Error text on screen
+
+In a debug build, glint tells the agent when the app shows error text such as "Something went wrong" or "Failed to load". To add your app's own wording, set `GLINT_ERROR_TEXT` in the `env` block of the glint entry in your MCP config, with phrases separated by `|`:
+
+```json
+"env": { "GLINT_ERROR_TEXT": "Oops|Try again later" }
+```
+
+Phrases are matched as plain text, ignoring case. Each is 3 to 100 characters, and the first 20 are used. `watch op:list` names the active ones. Restart the MCP server after changing them.
+
 ## Handing a step to a person with `watch`
 
 Use `watch` whenever someone else must act before you can continue: a person enters a PIN, password or 2FA code, signs in, or confirms a real-money or destructive step, or a teammate or backend changes something the app reacts to minutes later. `watch` registers conditions, returns at once, and wakes the agent when one matches. Without it the agent ends its turn with "tell me when you're done" and waits.

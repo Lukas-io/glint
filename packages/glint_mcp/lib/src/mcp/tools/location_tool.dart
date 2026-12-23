@@ -136,7 +136,11 @@ class LocationTool extends GlintTool {
         'clear' => await _clear(backend),
         'route' => await _route(backend, args, app, lifecycle, session),
         'seek' => await _seek(backend, args),
-        'permission' => await _permission(backend, args, app),
+        'permission' => await expectingExit(
+            _endsApp(backend, args['value']) ? session.appFor(backend.id) : null,
+            () => _permission(backend, args, app),
+            failed: (r) => r.isError,
+          ),
         'services' => await _services(backend, args),
         'answer' => await _answer(session, backend, args, app),
         'wait' => await _wait(session, request, backend, args),
@@ -305,6 +309,10 @@ class LocationTool extends GlintTool {
       },
     );
   }
+
+  /// iOS keeps the app running through a reset; Android's `pm revoke` ends it for anything short of `always`.
+  bool _endsApp(LocationBackend backend, Object? value) =>
+      _mediaDevice(backend).isIos ? value == 'deny' : value != 'always';
 
   Future<StructuredResponse> _permission(LocationBackend backend, Map<String, Object?> args, String? app) async {
     final value = args['value'] as String?;

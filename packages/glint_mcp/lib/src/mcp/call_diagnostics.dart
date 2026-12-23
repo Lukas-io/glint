@@ -39,12 +39,22 @@ Map<String, Object?> callDiagnostics({
     if (path is String) out['input_path'] = path;
     if (reason is String) out['input_reason'] = reason;
   }
+  if (data?['appErrors'] case final List errors) out['app_errors'] = _countByKind(errors);
   if (failure != null) out['inner_error'] = _errorClass(failure);
   out['in_flight'] = CallProgress.inFlight;
   if (call != null) out['progress_token'] = call.token != null;
   if (batchId != null) out['batch_id'] = batchId;
   if (batchStep != null) out['batch_step'] = batchStep;
   return out;
+}
+
+Map<String, int> _countByKind(List<Object?> errors) {
+  final counts = <String, int>{};
+  for (final e in errors.whereType<Map<String, Object?>>()) {
+    final kind = '${e['kind']}';
+    counts[kind] = (counts[kind] ?? 0) + (e['count'] as int? ?? 1);
+  }
+  return counts;
 }
 
 Map<String, Object?> _deviceFields(AppSession app) {

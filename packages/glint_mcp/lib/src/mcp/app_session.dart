@@ -11,6 +11,8 @@ import '../interaction/emulator_control.dart' show EmulatorControl, EmulatorInst
 import '../runtime/app_agent.dart';
 import '../runtime/flutter_runtime.dart';
 import '../runtime/vm_service_runtime.dart';
+import 'app_news.dart';
+import 'camera_hint.dart';
 import 'capture_ring.dart';
 
 /// Whether an app is read through the Flutter VM tree or the native OS AX tree.
@@ -49,6 +51,19 @@ class TouchesOutcome {
       };
 }
 
+/// Runs [operation] with [app]'s exit expected while it runs, and no longer once it [failed].
+Future<T> expectingExit<T>(AppSession? app, Future<T> Function() operation, {bool Function(T)? failed}) async {
+  app?.expectExit();
+  var ok = false;
+  try {
+    final result = await operation();
+    ok = !(failed?.call(result) ?? false);
+    return result;
+  } finally {
+    app?.settleExit(failed: !ok);
+  }
+}
+
 /// Everything one attachment owns: the VM runtime, the device backend, the
 /// perception pipeline, app logs, reconnect and lifecycle watchers. A
 /// [GlintSession] pools several of these and delegates to the active one.
@@ -63,8 +78,15 @@ class AppSession {
         attachedAt = DateTime.now() {
     if (backend case final FlutterInputBackend routed) routed.touchLog = touchLog;
     errors = FlutterErrorFeed(projectDir: () => projectDir, packageName: () => package)..listen(appLogs.onEntry);
-    _errorAlerts = errors.onNewError.listen((e) => _raise(e.toAlert()));
+    _errorAlerts = errors.onNewError.listen((e) {
+      cameraHint.see([e.summary]);
+      _raise(e.toAlert());
+    });
+    _cameraLogs = appLogs.onEntry.listen((e) => cameraHint.see([e.content]));
   }
+
+  final cameraHint = CameraHint();
+  StreamSubscription<AppLogEntry>? _cameraLogs;
 
   final _alerts = StreamController<AppAlert>.broadcast(sync: true);
   StreamSubscription<FlutterErrorEntry>? _errorAlerts;
@@ -86,14 +108,47 @@ class AppSession {
 
   bool _terminationAnnounced = false;
 
+  /// Whether error text the app shows on screen is noticed, which takes the in-app agent.
+  bool get watchesScreenText => switch (runtime) { final rt? => AppAgent.of(rt)?.installed ?? false, null => false };
+
   /// The errors this app reported since attach.
   late final FlutterErrorFeed errors;
 
   /// Attached for reading only: tools that change the app or its device are refused.
   bool observeOnly = false;
 
-  /// Error feed seq the last full `get_scene` reported up to.
-  int sceneErrorSeq = 0;
+  /// Which errors the agent has already heard of.
+  late final AppNews news = AppNews(errors);
+
+  /// Why the app ended on its own, until it reconnects.
+  String? endedReason;
+
+  DateTime? _exitExpectedUntil;
+
+  static const _exitLinger = Duration(seconds: 3);
+  static const _exitCeiling = Duration(minutes: 10);
+
+  bool get exitExpected => _exitExpectedUntil?.isAfter(DateTime.now()) ?? false;
+
+  /// Whether the last connection drop was one glint caused, however late it is looked at.
+  bool droppedOnPurpose = false;
+
+  /// Why a dropped app's process is gone, while its crash report is still being looked up.
+  String? pendingEnd;
+
+  Future<void>? _dropping;
+
+  /// Waits a few seconds for a dropped connection to be explained.
+  Future<void> explainDrop() async {
+    if (_dropping == null) await Future<void>.delayed(const Duration(milliseconds: 500));
+    await _dropping?.timeout(const Duration(seconds: 8), onTimeout: () {});
+  }
+
+  /// Says glint is about to stop or restart the app, so that does not read as a crash; end it with [settleExit].
+  void expectExit() => _exitExpectedUntil = DateTime.now().add(_exitCeiling);
+
+  /// Ends what [expectExit] started; a [failed] operation expects nothing any more.
+  void settleExit({required bool failed}) => _exitExpectedUntil = failed ? null : DateTime.now().add(_exitLinger);
 
   /// Set by a reload or restart: the next full `get_scene` checks for blank scrollables once even with no new error.
   bool recheckViewports = false;
@@ -415,7 +470,7 @@ class AppSession {
         : null;
 
     await _disconnectSub?.cancel();
-    _disconnectSub = rt.onDisconnect.listen((_) => _connectionDropped(runtimeFactory));
+    _disconnectSub = rt.onDisconnect.listen((_) => _dropping = _connectionDropped(runtimeFactory));
 
     await _isolateExitSub?.cancel();
     _agentIsolate = rt is VmServiceRuntime ? rt.selectedIsolateId : null;
@@ -533,12 +588,14 @@ class AppSession {
   Future<void> _connectionDropped(FlutterRuntime Function() runtimeFactory) async {
     if (_disposed) return;
     final droppedAt = DateTime.now();
+    droppedOnPurpose = exitExpected;
     _raise(AppAlert(AlertKind.disconnected, 'disconnected', '$label lost its VM service connection', {
       'reconnecting': true,
     }));
     final first = await _processVerdict();
     if (_disposed) return;
     if (first.running == false) {
+      pendingEnd = first.reason ?? 'the process exited';
       await _teardownRuntime();
       await _announceTermination(first, droppedAt);
       return;
@@ -562,6 +619,10 @@ class AppSession {
     await _announceTermination(last, droppedAt);
   }
 
+  void _noteEnd(String reason) {
+    if (!droppedOnPurpose) endedReason = reason;
+  }
+
   Future<AppProcessVerdict> _processVerdict() {
     final dev = device;
     final reader = nativeReader;
@@ -571,7 +632,7 @@ class AppSession {
   }
 
   Future<void> _announceTermination(AppProcessVerdict verdict, DateTime droppedAt) async {
-    if (_terminationAnnounced || _disposed) return;
+    if (_terminationAnnounced || _disposed || droppedOnPurpose) return;
     _terminationAnnounced = true;
     final confirmed = verdict.running == false;
     NativeCrash? crash;
@@ -589,7 +650,8 @@ class AppSession {
         : confirmed
             ? (verdict.reason ?? 'the process exited')
             : 'the VM service connection was lost and could not be restored${verdict.reason == null ? '' : ' (${verdict.reason})'}';
-    _raise(AppAlert(AlertKind.terminated, 'terminated', '$label terminated: $reason', {
+    _noteEnd(reason);
+    _raise(AppAlert(AlertKind.terminated, 'terminated', '$label terminated: $reason; attach again to resume watching', {
       'reason': reason,
       'confirmed': confirmed,
       if (verdict.exitStatus != null) 'exitStatus': verdict.exitStatus,
@@ -604,6 +666,10 @@ class AppSession {
         await _teardownRuntime();
         await _bind(runtimeFactory);
         reconnectCount++;
+        endedReason = null;
+        pendingEnd = null;
+        droppedOnPurpose = false;
+        news.endTold = false;
         await breakpoints.reconcile();
         _terminationAnnounced = false;
         return true;
@@ -759,6 +825,7 @@ class AppSession {
     await _teardownRuntime();
     httpFailures.dispose();
     await _errorAlerts?.cancel();
+    await _cameraLogs?.cancel();
     errors.dispose();
     await _alerts.close();
     await backend.close();
@@ -856,6 +923,7 @@ class AppSession {
           .timeout(surfaceReadTimeout);
       if (scene.root.glintId == '_native_surface') return null;
       final surface = classifySurface(scene, owner: nativeSurfaceName);
+      cameraHint.see([if (surface.title != null) surface.title!, ...surface.texts]);
       return surface.hasContent || surface.owner != null ? surface : null;
     } on Object {
       return null;

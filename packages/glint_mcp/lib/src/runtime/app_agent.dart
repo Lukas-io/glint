@@ -1,10 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'flutter_runtime.dart';
 import 'vm_service_runtime.dart';
 
 /// The service extension the agent registers; the version suffix makes a newer glint install its own beside an older one.
-const String kAgentExtension = 'ext.flutter.glintAgent12';
+const String kAgentExtension = 'ext.flutter.glintAgent16';
 
 /// The Flutter library the agent is compiled in: it sees the binding, gestures, focus, editing and `characters`.
 const String _agentLibrary = 'widgets/editable_text.dart';
@@ -14,6 +15,21 @@ const String kAgentLifecycleEvent = 'glint.lifecycle';
 
 /// Errors the agent's chained `FlutterError.onError` and `PlatformDispatcher.onError` post on the Extension stream.
 const String kAgentErrorEvent = 'glint.error';
+
+/// The environment variable holding the user's own on-screen error phrases, separated by `|`.
+const String errorTextEnv = 'GLINT_ERROR_TEXT';
+
+/// The user's own on-screen error phrases, matched as plain text ignoring case.
+final List<String> errorTextPhrases = parseErrorText(Platform.environment[errorTextEnv]);
+
+/// The first 20 distinct phrases of [raw] that are 3 to 100 characters long once trimmed.
+List<String> parseErrorText(String? raw) => (raw ?? '')
+    .split('|')
+    .map((s) => s.trim())
+    .where((s) => s.length >= 3 && s.length <= 100)
+    .toSet()
+    .take(20)
+    .toList();
 
 /// glint's helper inside the app, installed once per isolate by one eval: input, settle and lifecycle each become one service-extension call with nothing to compile.
 class AppAgent {
@@ -33,6 +49,9 @@ class AppAgent {
 
   /// The app's clock minus glint's in milliseconds, or null before the first install reply.
   int? get clockOffsetMs => _clockOffsetMs;
+
+  /// Whether the agent runs in the current isolate, which needs a debug build.
+  bool get installed => _installedIn == runtime.flutterIsolateId;
 
   /// Whether the app draws each touch; put back whenever the agent installs into a fresh isolate (attach, hot restart).
   bool showTouches = false;
@@ -77,12 +96,21 @@ class AppAgent {
     _installedIn = isolateBefore == isolateAfter ? isolateAfter : null;
     final appNow = reply.length > 1 ? int.tryParse(reply[1]) : null;
     _clockOffsetMs = appNow == null ? null : appNow - received;
-    if (!showTouches && status != 'present') return;
+    final present = status == 'present';
+    if (errorTextPhrases.isNotEmpty || present) {
+      await _restore({'op': 'errorText', 'phrases': errorTextPhrases.join('|')});
+    }
+    if (showTouches || present) {
+      await _restore({'op': 'touches', 'on': '$showTouches', 'own': '$ownTouchesOnly'});
+    }
+  }
+
+  /// Sends a setting to a freshly installed agent; a failure never blocks input or settle.
+  Future<void> _restore(Map<String, String> args) async {
     try {
-      await runtime
-          .callExtensionOrNull(kAgentExtension, {'op': 'touches', 'on': '$showTouches', 'own': '$ownTouchesOnly'});
+      await runtime.callExtensionOrNull(kAgentExtension, args);
     } on Object {
-      // best-effort: touches never block input or settle; setTouches reports its own failures
+      return;
     }
   }
 
@@ -152,13 +180,15 @@ const String _source = r'''
     if (s.widget.readOnly) return 'readOnly';
     return null;
   }
+  void later<T>(T value, void Function(T) into) { Future<T>.value(value).then(into); }
+  Future<void> ran() => Future<void>.delayed(Duration.zero);
   void put(String c) {
     final s = field();
     if (s == null) throw 'focus left the field';
     final v = s.textEditingValue;
     final sel = v.selection.isValid ? v.selection : TextSelection.collapsed(offset: v.text.length);
-    if (c == '\n' && s.widget.maxLines == 1) { s.performAction(s.widget.textInputAction ?? TextInputAction.done); return; }
-    s.updateEditingValue(TextEditingValue(text: v.text.replaceRange(sel.start, sel.end, c), selection: TextSelection.collapsed(offset: sel.start + c.length)));
+    if (c == '\n' && s.widget.maxLines == 1) { later(s.widget.textInputAction ?? TextInputAction.done, s.performAction); return; }
+    later(TextEditingValue(text: v.text.replaceRange(sel.start, sel.end, c), selection: TextSelection.collapsed(offset: sel.start + c.length)), s.updateEditingValue);
   }
   void edit(String key) {
     final s = field();
@@ -170,14 +200,14 @@ const String _source = r'''
     switch (key) {
       case 'backspace':
         final cut = sel.isCollapsed ? before.skipLast(1).toString().length : sel.start;
-        s.updateEditingValue(TextEditingValue(text: v.text.replaceRange(cut, sel.end, ''), selection: TextSelection.collapsed(offset: cut)));
+        later(TextEditingValue(text: v.text.replaceRange(cut, sel.end, ''), selection: TextSelection.collapsed(offset: cut)), s.updateEditingValue);
       case 'delete':
         final end = sel.isCollapsed ? sel.end + (after.isEmpty ? 0 : after.first.length) : sel.end;
-        s.updateEditingValue(TextEditingValue(text: v.text.replaceRange(sel.start, end, ''), selection: TextSelection.collapsed(offset: sel.start)));
+        later(TextEditingValue(text: v.text.replaceRange(sel.start, end, ''), selection: TextSelection.collapsed(offset: sel.start)), s.updateEditingValue);
       case 'left':
-        s.updateEditingValue(v.copyWith(selection: TextSelection.collapsed(offset: sel.isCollapsed ? before.skipLast(1).toString().length : sel.start)));
+        later(v.copyWith(selection: TextSelection.collapsed(offset: sel.isCollapsed ? before.skipLast(1).toString().length : sel.start)), s.updateEditingValue);
       case 'right':
-        s.updateEditingValue(v.copyWith(selection: TextSelection.collapsed(offset: sel.isCollapsed ? sel.end + (after.isEmpty ? 0 : after.first.length) : sel.end)));
+        later(v.copyWith(selection: TextSelection.collapsed(offset: sel.isCollapsed ? sel.end + (after.isEmpty ? 0 : after.first.length) : sel.end)), s.updateEditingValue);
       case 'space':
         put(' ');
       case 'enter':
@@ -259,11 +289,16 @@ const String _source = r'''
       finger(c, offset + Offset(t.last[0], t.last[1]), 1, 0.92);
     }
   }
+  var ownPhrases = <String>[];
   Future<Map<String, dynamic>> handle(Map<String, String> p) async {
     final op = p['op'];
     final expires = int.tryParse(p['expires'] ?? '');
     if (expires != null && DateTime.now().millisecondsSinceEpoch > expires) return {'status': 'expired'};
     if (op == 'lifecycle') return {'state': b.lifecycleState?.name ?? 'resumed'};
+    if (op == 'errorText') {
+      ownPhrases = (p['phrases'] ?? '').toLowerCase().split('|').where((s) => s.isNotEmpty).toList();
+      return {'status': 'ok'};
+    }
     if (op == 'settle') {
       final quietMs = int.parse(p['quietMs'] ?? '100');
       final floorMs = int.parse(p['floorMs'] ?? '300');
@@ -304,14 +339,15 @@ const String _source = r'''
         if (wait > 0) await Future<void>.delayed(Duration(microseconds: (wait * 1000).round()));
         final pos = Offset(q[0], q[1]);
         if (i == 0) {
-          b.handlePointerEvent(PointerDownEvent(viewId: view.viewId, pointer: pointer, kind: PointerDeviceKind.touch, position: pos, timeStamp: at(0)));
+          later(PointerDownEvent(viewId: view.viewId, pointer: pointer, kind: PointerDeviceKind.touch, position: pos, timeStamp: at(0)), b.handlePointerEvent);
         } else {
           final prev = Offset(pts[i - 1][0], pts[i - 1][1]);
           if (pos != prev) travelled = true;
-          if (travelled) b.handlePointerEvent(PointerMoveEvent(viewId: view.viewId, pointer: pointer, kind: PointerDeviceKind.touch, position: pos, delta: pos - prev, timeStamp: at(q[2])));
+          if (travelled) later(PointerMoveEvent(viewId: view.viewId, pointer: pointer, kind: PointerDeviceKind.touch, position: pos, delta: pos - prev, timeStamp: at(q[2])), b.handlePointerEvent);
         }
-        if (i == pts.length - 1) b.handlePointerEvent(PointerUpEvent(viewId: view.viewId, pointer: pointer, kind: PointerDeviceKind.touch, position: pos, timeStamp: at(q[2])));
+        if (i == pts.length - 1) later(PointerUpEvent(viewId: view.viewId, pointer: pointer, kind: PointerDeviceKind.touch, position: pos, timeStamp: at(q[2])), b.handlePointerEvent);
       }
+      await ran();
       own.remove(pointer);
       return {'status': 'ok'};
     }
@@ -330,7 +366,7 @@ const String _source = r'''
       final t0 = DateTime.now().microsecondsSinceEpoch;
       Offset at(int finger, double span) => Offset(cx + (finger == 0 ? -span / 2 : span / 2), cy);
       for (var finger = 0; finger < 2; finger++) {
-        b.handlePointerEvent(PointerDownEvent(viewId: view.viewId, pointer: base + finger, kind: PointerDeviceKind.touch, position: at(finger, from), timeStamp: Duration(microseconds: t0)));
+        later(PointerDownEvent(viewId: view.viewId, pointer: base + finger, kind: PointerDeviceKind.touch, position: at(finger, from), timeStamp: Duration(microseconds: t0)), b.handlePointerEvent);
       }
       var prev = from;
       for (var i = 1; i <= steps; i++) {
@@ -339,14 +375,15 @@ const String _source = r'''
         final stamp = Duration(microseconds: DateTime.now().microsecondsSinceEpoch);
         for (var finger = 0; finger < 2; finger++) {
           final pos = at(finger, span);
-          b.handlePointerEvent(PointerMoveEvent(viewId: view.viewId, pointer: base + finger, kind: PointerDeviceKind.touch, position: pos, delta: pos - at(finger, prev), timeStamp: stamp));
+          later(PointerMoveEvent(viewId: view.viewId, pointer: base + finger, kind: PointerDeviceKind.touch, position: pos, delta: pos - at(finger, prev), timeStamp: stamp), b.handlePointerEvent);
         }
         prev = span;
       }
       final end = Duration(microseconds: DateTime.now().microsecondsSinceEpoch);
       for (var finger = 0; finger < 2; finger++) {
-        b.handlePointerEvent(PointerUpEvent(viewId: view.viewId, pointer: base + finger, kind: PointerDeviceKind.touch, position: at(finger, to), timeStamp: end));
+        later(PointerUpEvent(viewId: view.viewId, pointer: base + finger, kind: PointerDeviceKind.touch, position: at(finger, to), timeStamp: end), b.handlePointerEvent);
       }
+      await ran();
       own.removeAll([base, base + 1]);
       return {'status': 'ok'};
     }
@@ -428,6 +465,7 @@ const String _source = r'''
         } catch (e) {
           return {'status': 'partial', 'delivered': i, 'of': cs.length, 'error': '$e'};
         }
+        await ran();
         if (gap > 0 && i < cs.length - 1) await Future<void>.delayed(Duration(milliseconds: gap));
       }
       return {'status': 'ok'};
@@ -440,17 +478,19 @@ const String _source = r'''
         } catch (e) {
           return {'status': 'partial', 'delivered': i, 'of': count, 'error': '$e'};
         }
+        await ran();
       }
       return {'status': 'ok'};
     }
     if (op == 'selectAll') {
-      field()!.selectAll(SelectionChangedCause.keyboard);
+      later(SelectionChangedCause.keyboard, field()!.selectAll);
+      await ran();
       return {'status': 'ok'};
     }
     return {'status': 'unknownOp'};
   }
   try {
-    b.registerServiceExtension(name: 'glintAgent12', callback: handle);
+    b.registerServiceExtension(name: 'glintAgent16', callback: handle);
   } catch (e) {
     return 'present ' + DateTime.now().millisecondsSinceEpoch.toString();
   }
@@ -458,6 +498,98 @@ const String _source = r'''
   final scheduled = owner.onBuildScheduled;
   owner.onBuildScheduled = () { lastBuild = DateTime.now().millisecondsSinceEpoch; buildCount++; scheduled?.call(); };
   AppLifecycleListener(onStateChange: (s) => b.postEvent('glint.lifecycle', {'state': s.name}));
+  final errorWording = RegExp(r"something went wrong|an error (has )?occurred|unexpected error|failed to load|(couldn.?t|could not) load|unable to connect", caseSensitive: false);
+  final errorRaw = RegExp(r"SocketException|Exception:|is not a subtype of");
+  final shownErrors = <String>{};
+  var scanEvery = 1000;
+  var lastScanAt = 0;
+  var scanArmed = false;
+  bool onScreen(RenderObject ro) {
+    final view = b.platformDispatcher.implicitView;
+    if (view == null || ro is! RenderBox || !ro.attached || !ro.hasSize || ro.size.isEmpty) return false;
+    RenderObject? up = ro;
+    while (up != null) {
+      if (up is RenderOpacity && up.opacity == 0) return false;
+      if (up is RenderAnimatedOpacity && up.opacity.value == 0) return false;
+      up = up.parent as RenderObject?;
+    }
+    final box = ro as RenderBox;
+    return (box.localToGlobal(Offset.zero) & box.size).overlaps(Offset.zero & (view.physicalSize / view.devicePixelRatio));
+  }
+  var leftover = <MapEntry<Element, String>>[];
+  final seenErrors = <String>{};
+  final waitingErrors = <String, List<String>>{};
+  bool walk(List<MapEntry<Element, String>> stack, Map<String, List<String>> found) {
+    final timer = Stopwatch()..start();
+    var nodes = 0;
+    while (stack.isNotEmpty) {
+      if (nodes >= 3000 || (nodes % 64 == 63 && timer.elapsedMicroseconds > 4000)) return false;
+      nodes++;
+      final next = stack.removeLast();
+      final e = next.key;
+      if (!e.mounted) continue;
+      var here = next.value;
+      if (e is StatefulElement && e.widget.runtimeType.toString().startsWith('_ModalScope')) {
+        try { here = (e.widget as dynamic).route.settings.name ?? here; } catch (_) {}
+      }
+      if (e is RenderObjectElement) {
+        final ro = e.renderObject;
+        if (ro is RenderParagraph) {
+          final text = ro.text.toPlainText().trim();
+          if (text.length <= 200 && (errorWording.hasMatch(text) || errorRaw.hasMatch(text) || ownPhrases.any(text.toLowerCase().contains)) && onScreen(ro)) found[text.replaceAll(RegExp(r"[0-9]+"), '#')] = [text, here];
+        }
+      }
+      e.debugVisitOnstageChildren((c) => stack.add(MapEntry(c, here)));
+    }
+    return true;
+  }
+  void scanScreen() {
+    final root = b.rootElement;
+    if (covered() || root == null) return;
+    final timer = Stopwatch()..start();
+    final found = <String, List<String>>{};
+    final top = [MapEntry<Element, String>(root, '')];
+    var complete = walk(top, found);
+    if (complete) {
+      leftover = [];
+      seenErrors.clear();
+    } else if (leftover.isEmpty) {
+      leftover = top;
+    } else {
+      complete = walk(leftover, found);
+    }
+    seenErrors.addAll(found.keys);
+    for (final entry in found.entries) {
+      if (!shownErrors.contains(entry.key)) waitingErrors[entry.key] = entry.value;
+    }
+    if (complete) {
+      shownErrors.retainAll(seenErrors);
+      waitingErrors.removeWhere((key, _) => !seenErrors.contains(key));
+      seenErrors.clear();
+    }
+    for (final key in waitingErrors.keys.take(3).toList()) {
+      final entry = waitingErrors.remove(key)!;
+      shownErrors.add(key);
+      b.postEvent('glint.error', {'source': 'screen', 'summary': entry[0], 'route': entry[1]});
+    }
+    final slower = scanEvery * 2 > 8000 ? 8000 : scanEvery * 2;
+    scanEvery = timer.elapsedMicroseconds > 4000 ? slower : 1000;
+  }
+  void armScan(int ms) {
+    if (scanArmed) return;
+    scanArmed = true;
+    Future<void>.delayed(Duration(milliseconds: ms), () {
+      scanArmed = false;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final due = lastScanAt + scanEvery - now;
+      if (due > 0) { armScan(due); return; }
+      lastScanAt = now;
+      try { scanScreen(); } catch (_) {}
+      if (!covered() && (leftover.isNotEmpty || waitingErrors.isNotEmpty)) armScan(scanEvery);
+    });
+  }
+  b.addPersistentFrameCallback((_) => armScan(300));
+  armScan(1500);
   var lastReportedError;
   String clipped(String s, int n) => s.length > n ? s.substring(0, n) : s;
   void reportFlutterError(FlutterErrorDetails d) {

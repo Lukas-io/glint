@@ -160,13 +160,17 @@ class XcTestRunner {
         });
     CallProgress.release(process);
     _process = process;
-    process.stdout.listen(log.add);
-    process.stderr.listen(log.add);
+    final drained = Future.wait([
+      for (final stream in [process.stdout, process.stderr])
+        stream
+            .transform(const Utf8Decoder(allowMalformed: true))
+            .transform(const LineSplitter())
+            .map(typedActivityRedactor())
+            .forEach(log.writeln),
+    ]);
+    unawaited(drained.whenComplete(() => log.close().ignore()));
     var exited = false;
-    unawaited(process.exitCode.then((_) {
-      exited = true;
-      log.close().ignore();
-    }));
+    unawaited(process.exitCode.then((_) => exited = true));
     final deadline = DateTime.now().add(timeout);
     while (DateTime.now().isBefore(deadline)) {
       if (await isCurrent()) {
@@ -575,4 +579,25 @@ class _BuildInFlight {
       l(phase);
     }
   }
+}
+
+/// Hides what XCTest's activity log says it typed, which may run over several lines.
+String Function(String line) typedActivityRedactor() {
+  var inside = false;
+  return (line) {
+    if (inside && !RegExp(r'^\s*t =\s').hasMatch(line)) {
+      final end = line.lastIndexOf("' into ");
+      if (end < 0) return '';
+      inside = false;
+      return line.substring(end + 1);
+    }
+    inside = false;
+    final start = line.indexOf("Type '");
+    if (start < 0) return line;
+    final head = "${line.substring(0, start)}Type '<typed>'";
+    final end = line.lastIndexOf("' into ");
+    if (end > start) return '$head${line.substring(end + 1)}';
+    inside = true;
+    return head;
+  };
 }

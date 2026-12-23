@@ -16,7 +16,6 @@ import '../tool.dart';
 import '../tool_args.dart';
 import '../xctest_start.dart';
 import '../update_notice.dart';
-import '../watch_conditions.dart' show AlertsCondition;
 import '../watch_registry.dart' show WatchRegistry;
 
 /// How long attach waits for a runner start before replying; a warm start is up well inside it.
@@ -46,7 +45,7 @@ class AttachTool extends GlintTool {
   Tool get definition => Tool(
         name: 'attach',
         description:
-            'Connect to a running Flutter debug app; call once first. All args optional: with none, glint finds the app, its platform and the exact device it runs on. A `device` that does not host the app is refused. With nothing running it lists earlier launches to start from. The reply carries device and app identity, hardwareButtons, screen and the input setup. Attaching a second app pools it; re-attaching by `app` or `device` switches instantly.',
+            'Connect to a running Flutter debug app; call once first. All args optional: with none, glint finds the app, its platform and the exact device it runs on. A `device` that does not host the app is refused. With nothing running it lists earlier launches to start from. The reply carries device and app identity, hardwareButtons, screen and the input setup. Attaching a second app pools it; re-attaching by `app` or `device` switches instantly. A Flutter attach reports new app errors, and error text shown on screen, in every reply and starts watch "auto".',
         inputSchema: ObjectSchema(
           properties: {
             'app': Schema.string(
@@ -118,7 +117,14 @@ class AttachTool extends GlintTool {
             ),
             'observe': Schema.bool(
               description:
-                  'Attach for reading only, for an app on a device a person is using: get_scene, logs, screenshots, watch and wait_for work; taps, typing, scrolls, hot_reload and anything else that changes the app are refused (observeOnly). Takes no device claim and arms a watch for new app errors. Default false.',
+                  'Attach for reading only, for an app on a device a person is using: get_scene, logs, screenshots, watch and wait_for work; taps, typing, scrolls, hot_reload and anything else that changes the app are refused (observeOnly). Takes no device claim. Default false.',
+            ),
+            'record': Schema.bool(
+              description:
+                  'Record the screen and save one short video per flow, idle time cut, touches drawn; the video shows '
+                  'whatever is on screen. When testing flows for a reviewer, pass true, then `session op:open '
+                  'name:"<flow>"` before each and `op:close` after the last. Not the `record` tool. false stops. '
+                  'iOS simulator only. Default off, or on with env GLINT_RECORD=on.',
             ),
             'showTouches': Schema.bool(
               description:
@@ -141,16 +147,15 @@ class AttachTool extends GlintTool {
     final observe = argBool(args, 'observe') ?? false;
     var response = await _attach(session, request);
     if (!response.isError && argBool(args, 'dryRun') != true) {
-      if (observe) {
-        response = await _armObserve(session, response);
-        if (showTouches != null) {
-          response =
-              response.addWarnings(['showTouches is ignored with observe:true: an observed app is never changed']);
-        }
-      } else {
+      if (!observe) {
         response = await _showTouches(session, showTouches, response);
-        response = _disarmObserve(session, response);
+      } else if (showTouches != null) {
+        response = response.addWarnings(['showTouches is ignored with observe:true: an observed app is never changed']);
       }
+      response = await _recording(session, argBool(args, 'record'), response);
+      response = _announceWatcher(session, response, observe: observe);
+    } else if (response.isError) {
+      response = await _endDeadRecordings(session, response);
     }
     if (response.isError || session.updateNoticeShown) return response;
     final notice = updateNotice();
@@ -714,6 +719,7 @@ class AttachTool extends GlintTool {
         ..projectDir = projectDir
         ..observeOnly = observe;
       session.markOwnedApp([package, bundleId]);
+      session.watches.identified(session.active!);
 
       // Remember this attach so a future cold start can relaunch it.
       final appKey = package ?? _basename(projectDir) ?? link?.appName;
@@ -832,39 +838,36 @@ class AttachTool extends GlintTool {
     }
   }
 
-  /// Arms an errors watch on the observed app and adds its events file and tail line to the attach reply.
-  Future<StructuredResponse> _armObserve(GlintSession session, StructuredResponse response) async {
+  /// Says the automatic errors watcher is on, how to be woken by it, and which earlier watches resumed.
+  StructuredResponse _announceWatcher(GlintSession session, StructuredResponse response, {required bool observe}) {
     final app = session.active;
     if (app == null) return response;
-    if (app.deviceMode) {
-      return response
-          .addWarnings(['device mode has no Flutter VM, so no error watch is armed; screenshots still work']);
-    }
     final registry = session.watches;
-    final existing = registry.active.where((w) => identical(w.app, app) && w.label == _observeLabel).firstOrNull;
-    final watch = existing ??
-        (await registry.add(
-          app,
-          conditions: const [AlertsCondition.errors()],
-          label: _observeLabel,
-          once: false,
-          timeoutMs: WatchRegistry.maxTimeoutMs,
-        ))
-            .watch;
+    if (app.deviceMode) {
+      return observe
+          ? response.addWarnings(['device mode has no Flutter VM, so no error watch is armed; screenshots still work'])
+          : response;
+    }
+    final resumed = registry.takeResumed();
+    final resumedLine = resumed.isEmpty ? '' : '\nresumed watches: ${resumed.join(', ')}';
+    if (!registry.autoCovers(app)) {
+      return response.copyWith(summary: '${response.summary}\nerror watcher off for this app (cancelled)$resumedLine');
+    }
     final path = registry.events.path;
     final monitor = 'tail -n0 -F $path';
     return response.copyWith(
-      summary: '${response.summary}\nobserve only: ${watch.id} watches for new app errors, events in $path',
-      nextSteps: [...response.nextSteps, 'run `$monitor` as a background monitor; each line is one new error'],
+      summary: '${response.summary}\nerror watcher on (watch "${WatchRegistry.autoId}")$resumedLine',
+      nextSteps: [
+        ...response.nextSteps,
+        'Before going idle, start `$monitor` in a monitor that wakes you per line (a plain background shell won\'t). One per session.',
+      ],
       data: {
         ...?response.data,
-        'observe': true,
-        'errorsWatch': {'watch': watch.id, 'eventsFile': path, 'monitor': monitor},
+        'errorsWatch': {'watch': WatchRegistry.autoId, 'eventsFile': path, 'monitor': monitor},
+        if (resumed.isNotEmpty) 'resumedWatches': resumed,
       },
     );
   }
-
-  static const _observeLabel = 'observe';
 
   /// observe:true only reads what already runs, so anything that would start an app or a device is refused.
   StructuredResponse _observeNeedsRunningApp(String what) => StructuredResponse.error(
@@ -875,26 +878,6 @@ class AttachTool extends GlintTool {
           'or attach without observe to let glint launch it',
         ],
       );
-
-  /// Cancels the errors watch an earlier observe attach armed on the active app, now that it is attached to drive, and says so in the reply.
-  StructuredResponse _disarmObserve(GlintSession session, StructuredResponse response) {
-    final app = session.active;
-    if (app == null) return response;
-    final registry = session.watches;
-    final leftover = registry.active.where((w) => identical(w.app, app) && w.label == _observeLabel).toList();
-    if (leftover.isEmpty) return response;
-    for (final w in leftover) {
-      registry.cancel(w.id);
-    }
-    return response.copyWith(
-      summary: '${response.summary}\nno longer observe only: cancelled the observe errors watch '
-          '${leftover.map((w) => w.id).join(', ')}',
-      nextSteps: [
-        ...response.nextSteps,
-        'for new app errors use hot_reload (reports them) or watch conditions:[{errors:true}]',
-      ],
-    );
-  }
 
   /// Hands the background runner start to [app] and waits a moment for it, so a warm start serves the first read; the warning to show when it is not ready, else null.
   Future<String?> _followNativeRunner(AppSession app, NativeRunnerStart start,
@@ -929,6 +912,66 @@ class AttachTool extends GlintTool {
     if (app.nativeReader is RunnerNativeReader) return 'ready';
     if (!config.iosNativeRunner) return 'off';
     return app.nativeRunnerNote?.startsWith('native reads stay') ?? false ? 'unavailable' : 'starting';
+  }
+
+  /// After a failed attach, stops and renders the recordings of apps that are gone.
+  Future<StructuredResponse> _endDeadRecordings(GlintSession session, StructuredResponse response) async {
+    final dead = [
+      for (final app in session.apps)
+        if (!app.isLive && session.runs.isRecording(app.id)) app.id,
+    ];
+    if (dead.isEmpty) return response;
+    final clips = [for (final id in dead) ...await session.runs.interrupt(id)];
+    await session.runs.waitFor(clips);
+    return response.mergeData({
+      'clips': [for (final c in clips) c.toJson()],
+    }).addWarnings([
+      'recording stopped because the app is gone; the next attach starts it again${clips.map((c) => '\n${c.line}').join()}',
+    ]);
+  }
+
+  /// Turns flow recording on or off for the attached device; a failure is a warning, never a failed attach.
+  Future<StructuredResponse> _recording(GlintSession session, bool? arg, StructuredResponse response) async {
+    final id = response.data?['device'];
+    final app = id is String ? session.appFor(id) : null;
+    if (app == null) return response;
+    final runs = session.runs;
+    if (arg == false) {
+      runs.declined.add(app.id);
+      runs.forget(app.id);
+    }
+    if (arg == true) runs.declined.remove(app.id);
+    if (arg == false || (app.observeOnly && runs.isRecording(app.id))) {
+      final clips = await runs.finish(app.id);
+      await runs.waitFor(clips);
+      if (arg != true) {
+        return response.mergeData({
+          'recording': {'on': false},
+          if (clips.isNotEmpty) 'clips': [for (final c in clips) c.toJson()],
+        }).copyWith(summary: '${response.summary}\nrecording: off${clips.map((c) => '\n${c.line}').join()}');
+      }
+    }
+    final wanted = arg ??
+        (runs.isRecording(app.id) ||
+            runs.interrupted.contains(app.id) ||
+            (runs.onByDefault && !runs.declined.contains(app.id)));
+    if (!wanted) return response;
+    final status = await runs.start(app, name: session.sessions.active?.name);
+    final shown = response.mergeData({'recording': status.toJson()});
+    if (!status.on) {
+      return shown.addWarnings([
+        'not recording (${status.errorKind}): ${status.reason}${status.instead == null ? '' : '; ${status.instead}'}',
+      ]).copyWith(nextSteps: [...shown.nextSteps, if (status.instead != null) status.instead!]);
+    }
+    return shown.copyWith(
+      summary: '${response.summary}\nrecording: on, one video per flow in ${_tildePath(status.dir!)}. '
+          'The video shows whatever is on screen, typed text included',
+      warnings: [...shown.warnings, if (status.warning != null) status.warning!],
+      nextSteps: [
+        ...shown.nextSteps,
+        'name each flow before driving it: session op:open name:"sign in"; session op:close or detach renders its clip',
+      ],
+    );
   }
 
   /// Applies `showTouches` (the argument, else the session setting) and reports how the attached app took it; a failure is a warning, never a failed attach.
@@ -1701,6 +1744,9 @@ class AttachTool extends GlintTool {
       }
     }
     onProgress?.call(0, 'running flutter run');
+    final replaced = session.appFor(deviceId);
+    replaced?.expectExit();
+    var launched = false;
     final watcher = phone ? LocalNetworkPromptWatcher(deviceId) : null;
     try {
       final r = await launcher.launchApp(
@@ -1713,6 +1759,7 @@ class AttachTool extends GlintTool {
             : {'FLUTTER_XCODE_DEVELOPMENT_TEAM': signing.team},
         whileWaiting: watcher?.check,
       );
+      launched = true;
       session.registerLaunchedApp(deviceId, r.process);
       if (signing != null) rememberTeam(signing.team);
       await watcher?.afterLaunch();
@@ -1722,23 +1769,32 @@ class AttachTool extends GlintTool {
       return (vmUri: r.uri, deviceId: deviceId, error: null);
     } on LaunchError catch (e) {
       final detail = [e.message, if (e.logTail != null) '\n${e.logTail}'].join();
+      await replaced?.explainDrop();
+      final stopped = replaced != null && !replaced.deviceMode && !replaced.isLive;
+      final stoppedNote = stopped ? '; ${replaced.label}, which was running on $deviceId, was stopped for it' : '';
+      final reopen = [
+        if (stopped)
+          if (replaced.bundleId ?? replaced.package case final id?)
+            'go back to the app that was running: attach device:"$deviceId" launch:"$id"',
+      ];
       if (e.signing) {
         return failed(StructuredResponse.error(
           summary:
-              'Xcode could not sign $projectDir for the phone${signing == null ? '' : ' with team ${signing.team}'}',
+              'Xcode could not sign $projectDir for the phone${signing == null ? '' : ' with team ${signing.team}'}$stoppedNote',
           errorKind: GlintErrorKind.signingFailed,
           detail: detail,
           nextSteps: [
             if (signing != null && signing.others.isNotEmpty)
               'attach again with signingTeam:"<team>", one of ${signing.others.join(', ')}',
             'if another team owns the bundle id, give the app a bundle id of your own in Xcode (Runner > Signing & Capabilities)',
+            ...reopen,
           ],
         ).mergeData({
           'teams': [if (signing != null) signing.team, ...?signing?.others]
         }));
       }
       return failed(StructuredResponse.error(
-        summary: 'failed to launch $projectDir',
+        summary: 'failed to launch $projectDir$stoppedNote',
         errorKind: GlintErrorKind.targetNotFound,
         detail: detail,
         nextSteps: [
@@ -1749,9 +1805,11 @@ class AttachTool extends GlintTool {
           else
             'read detail for the full build log tail',
           'raise the wait for slow builds: config set launchTimeoutMs <ms>',
+          ...reopen,
         ],
       ));
     } finally {
+      replaced?.settleExit(failed: !launched);
       await watcher?.close();
     }
   }

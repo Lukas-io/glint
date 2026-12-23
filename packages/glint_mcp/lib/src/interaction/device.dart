@@ -78,6 +78,9 @@ class AndroidDevice extends DeviceTarget {
   String get id => serial;
 
   @override
+  DeviceAbilities get abilities => androidAbilities;
+
+  @override
   ({double w, double h})? get screenSize =>
       (screenWidth != null && screenHeight != null) ? (w: screenWidth!, h: screenHeight!) : null;
 

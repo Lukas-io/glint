@@ -4,6 +4,23 @@ Versions follow semver; before 1.0 a minor bump may break things.
 
 ## [Unreleased]
 
+- Fixes the missing ffmpeg error when only the drawtext filter is missing.
+- Fixes `tap` and `type` reporting "not delivered" when the app's own handler throws.
+- Fixes calls saying "connection lost" or "no first frame" after the app has exited.
+- Fixes a permission change being reported as a crash when iOS ends the app for it.
+- Fixes typed text reaching the watch events file through app errors.
+- Adds an errors watcher on every attach and keeps watches across relaunches. (#339)
+- Adds notices for error text an app shows on screen, such as "Something went wrong". (#339)
+- Adds `GLINT_ERROR_TEXT` for your own error phrases. (#339)
+- Adds new app errors and crashes to every reply's `warnings`, with no setup.
+- Fixes simulator recordings left unplayable when glint exits or a call is cancelled.
+- Fixes a killed glint leaving the simulator recorder running.
+- Fixes typed text showing up in errors, the action log, issue drafts and runner logs.
+- Fixes field values read from the screen showing up in the action log and issue drafts.
+- Fixes `record` and `detach` waiting on a recorder that would not stop.
+- Adds one short video per test flow with `attach record:true` on iOS simulators. (#338)
+- Adds a hint to feed a camera when an app on an iOS simulator finds none.
+
 ## [0.7.1] - 2026-11-08
 
 - Shortens the changelog to one row per change.

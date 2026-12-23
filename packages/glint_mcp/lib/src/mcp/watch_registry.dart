@@ -3,6 +3,7 @@ import 'dart:async';
 import '../../observability.dart';
 import '../media/host_tools.dart' show PhaseReporter;
 import '../../semantic.dart' show SemanticScene;
+import 'app_news.dart';
 import 'session.dart';
 import 'ux_lint.dart';
 import 'watch_conditions.dart';
@@ -18,13 +19,18 @@ class Watch {
     required this.conditions,
     required this.once,
     required this.timeoutMs,
-  }) : createdAt = DateTime.now();
+  })  : allApps = app == null,
+        createdAt = DateTime.now();
 
   final String id;
   final String? label;
 
   /// The app watched; null for a watch over every attached app, which takes alert conditions only.
-  final AppSession? app;
+  AppSession? app;
+  final bool allApps;
+
+  /// Waiting for its app to be attached again; [app] is then the attachment that went away.
+  bool parked = false;
   final List<ArmedCondition> conditions;
   final bool once;
   final int timeoutMs;
@@ -33,14 +39,23 @@ class Watch {
   bool ended = false;
   int matches = 0;
 
-  bool get allApps => app == null;
-
   /// What the watch watches, for replies and events.
   String get target => app?.label ?? 'all apps';
 
   DateTime get expiresAt => createdAt.add(Duration(milliseconds: timeoutMs));
 
   bool get needsScene => conditions.any((c) => c.readsScene);
+}
+
+/// The errors watcher every Flutter attach starts by itself.
+class _Auto {
+  _Auto(this.alerts);
+
+  final StreamSubscription<AppAlert> alerts;
+  final Set<String> said = {};
+  bool http = false;
+  int events = 0;
+  int screens = 0;
 }
 
 /// What `watch op:add` registered, and what already fired while it was being armed.
@@ -65,6 +80,9 @@ class WatchRegistry {
 
   static const maxWatches = 20;
   static const maxEventsPerWatch = 200;
+
+  /// Screen text events the automatic watch writes, counted apart so they never use up its error limit.
+  static const maxScreenEvents = 50;
   static const defaultTimeoutMs = 30 * 60 * 1000;
   static const maxTimeoutMs = 6 * 60 * 60 * 1000;
   static const _logGap = Duration(seconds: 1);
@@ -75,6 +93,154 @@ class WatchRegistry {
   final Map<String, Watch> _watches = {};
   final Map<AppSession, _Poller> _pollers = {};
   int _nextId = 1;
+
+  static const autoId = 'auto';
+  final Map<AppSession, _Auto> _autos = {};
+  final Set<String> _autoOff = {};
+  final Expando<bool> _claimed = Expando();
+  final List<String> _resumed = [];
+
+  /// The apps the automatic watcher covers now.
+  List<AppSession> get autoWatched => _autos.keys.toList();
+
+  bool autoCovers(AppSession app) => _autos.containsKey(app);
+
+  /// Whether [app]'s automatic watcher stopped writing errors at its event limit.
+  bool autoFull(AppSession app) => (_autos[app]?.events ?? 0) >= maxEventsPerWatch;
+
+  /// Turns the automatic watcher back on for [app], with a fresh event limit.
+  void restoreAuto(AppSession app) {
+    _autoOff.remove(_identity(app));
+    if (autoFull(app)) _stopAuto(app);
+    _startAuto(app);
+  }
+
+  static String _identity(AppSession app) => '${app.id}|${app.bundleId ?? app.package ?? ''}';
+
+  /// Starts the automatic watcher and resumes waiting watches, once attach knows which app [app] is.
+  void identified(AppSession app) {
+    if (app.deviceMode) return;
+    _startAuto(app);
+    for (final w in _watches.values.toList()) {
+      if (w.parked && _sameApp(w.app!, app)) _resume(w, app);
+    }
+  }
+
+  /// Ids of the watches resumed since the last call.
+  List<String> takeResumed() {
+    final ids = [..._resumed];
+    _resumed.clear();
+    return ids;
+  }
+
+  /// Turns the automatic watcher off for [app] and its relaunches; false when it was not on.
+  bool cancelAuto(AppSession app) {
+    if (!_autos.containsKey(app)) return false;
+    _autoOff.add(_identity(app));
+    _stopAuto(app);
+    return true;
+  }
+
+  void _startAuto(AppSession app) {
+    if (_autos.containsKey(app) || _autoOff.contains(_identity(app))) return;
+    events.open();
+    final auto = _autos[app] = _Auto(app.alerts.listen((a) => scheduleMicrotask(() => _onAuto(app, a))));
+    unawaited(app.httpFailures.alreadyOn().then((on) async {
+      if (!on || !identical(_autos[app], auto)) return;
+      auto.http = true;
+      await app.httpFailures.acquire(enable: false);
+    }));
+  }
+
+  void _stopAuto(AppSession app) {
+    final auto = _autos.remove(app);
+    if (auto == null) return;
+    auto.alerts.cancel();
+    if (auto.http) app.httpFailures.release(enabled: false);
+  }
+
+  void _onAuto(AppSession app, AppAlert alert) {
+    final auto = _autos[app];
+    if (auto == null || _claimed[alert] == true || alert.group == AlertKind.disconnected) return;
+    final screen = alert.group == AlertKind.screen;
+    if (alert.group != AlertKind.terminated) {
+      if (auto.events >= maxEventsPerWatch || (screen && auto.screens >= maxScreenEvents)) return;
+      if (screen || AlertKind.errorKinds.contains(alert.group)) {
+        final summary = '${alert.fields['summary'] ?? alert.matched}';
+        final key = '${app.news.run}|${AppNews.keyOf(summary, alert.fields['location'] as String?)}';
+        if (!auto.said.add(key)) return;
+      }
+      screen ? auto.screens++ : auto.events++;
+    }
+    final full = alert.group != AlertKind.terminated && auto.events >= maxEventsPerWatch;
+    _emit({
+      'watch': autoId,
+      'kind': 'match',
+      'alert': alert.name,
+      'matched': alert.matched,
+      'app': app.label,
+      'device': app.id,
+      ...alert.fields,
+    });
+    if (screen && auto.screens == maxScreenEvents) {
+      _emit({
+        'watch': autoId,
+        'kind': 'note',
+        'detail': 'no more screen text events after $maxScreenEvents; app errors are still written',
+        'app': app.label,
+        'device': app.id,
+      });
+    }
+    if (full) {
+      _emit({
+        'watch': autoId,
+        'kind': 'ended',
+        'reason': 'eventLimit',
+        'detail': 'stopped after $maxEventsPerWatch events; watch op:add id:"$autoId" starts it again',
+        'app': app.label,
+        'device': app.id,
+      });
+    }
+  }
+
+  static bool _sameApp(AppSession before, AppSession now) {
+    if (before.id != now.id) return false;
+    final bundle = before.bundleId != null && now.bundleId != null;
+    final package = before.package != null && now.package != null;
+    if (package && before.package != now.package) return false;
+    return bundle ? before.bundleId == now.bundleId : package;
+  }
+
+  void _park(Watch watch) {
+    watch.parked = true;
+    final app = watch.app!;
+    for (final c in watch.conditions) {
+      c.logSubscription?.cancel();
+      _unlisten(c, app);
+    }
+    _retirePoller(app);
+  }
+
+  void _resume(Watch watch, AppSession app) {
+    watch
+      ..app = app
+      ..parked = false;
+    for (final c in watch.conditions) {
+      c.requireSight();
+      if (c.spec is LogCondition) c.logSubscription = app.appLogs.onEntry.listen((e) => _onLog(watch, c, e));
+      if (c.spec is AlertsCondition) unawaited(_listen(watch, c, app));
+    }
+    if (watch.needsScene) _pollers.putIfAbsent(app, () => _Poller(this, app));
+    _resumed.add(watch.id);
+  }
+
+  /// Ends the watches on [app] because the agent detached it.
+  void detached(AppSession app) {
+    _stopAuto(app);
+    for (final w in _watches.values.toList()) {
+      if (identical(w.app, app)) end(w, 'detached', detail: '${app.label} was detached');
+    }
+  }
 
   /// Forwards each event to the client as a logging notification; wired by the server.
   void Function(Map<String, Object?> event)? notifier;
@@ -210,11 +376,16 @@ class WatchRegistry {
     return targets.length;
   }
 
-  /// Ends every watch on [app], which was detached or replaced; all-apps watches just stop listening to it.
+  /// Holds every watch on [app], which went away, until the same app is attached again; all-apps watches just stop listening to it.
   void appDropped(AppSession app) {
+    _stopAuto(app);
     for (final w in _watches.values.toList()) {
       if (identical(w.app, app)) {
-        end(w, 'detached', detail: '${app.label} was detached');
+        if (app.bundleId == null && app.package == null) {
+          end(w, 'detached', detail: '${app.label} was detached');
+        } else {
+          _park(w);
+        }
       } else if (w.allApps) {
         for (final c in w.conditions) {
           _unlisten(c, app);
@@ -225,6 +396,7 @@ class WatchRegistry {
 
   /// Ends everything and removes the events file when it is empty; called as glint exits.
   void close() {
+    autoWatched.forEach(_stopAuto);
     for (final w in _watches.values.toList()) {
       end(w, 'shutdown', detail: 'glint is shutting down');
     }
@@ -263,7 +435,7 @@ class WatchRegistry {
 
   List<Watch> _sceneWatches(AppSession app) => [
         for (final w in _watches.values)
-          if (identical(w.app, app) && w.needsScene) w,
+          if (identical(w.app, app) && !w.parked && w.needsScene) w,
       ];
 
   void _retirePoller(AppSession app) {
@@ -386,6 +558,7 @@ class WatchRegistry {
   void _onAlert(Watch watch, ArmedCondition condition, AppSession app, AppAlert alert) {
     final spec = condition.spec as AlertsCondition;
     if (watch.ended || !spec.kinds.contains(alert.group)) return;
+    _claimed[alert] = true;
     _fire(watch, condition, alert.matched, app: app, extra: {'alert': alert.name, ...alert.fields});
   }
 
@@ -409,7 +582,7 @@ class WatchRegistry {
   }
 
   static String _logLine(AppLogEntry entry) {
-    final first = entry.content.trimLeft().split('\n').first.trimRight();
+    final first = maskForReply(entry.content.trimLeft().split('\n').first.trimRight());
     return first.length > 200 ? '${first.substring(0, 199)}…' : first;
   }
 
