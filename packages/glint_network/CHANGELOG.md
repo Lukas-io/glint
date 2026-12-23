@@ -4,6 +4,14 @@ Versions follow semver; before 1.0 a minor bump may break things.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-23
+
+- Fixes history, search and alerts missing nearly all traffic after attach.
+- Fixes responses slower than 3 seconds saved empty or cut off.
+- Fixes startup on Linux, including installs from `dart pub global activate`.
+- Fixes `glint_network install` failing for a pub.dev install.
+- Adds automatic native install after a `pub global activate` start, shown in `network_status`.
+
 ## [0.13.3] - 2026-11-08
 
 - Shortens the changelog to one row per change.
