@@ -43,6 +43,7 @@ base class GlintMcpServer extends MCPServer with ToolsSupport, LoggingSupport {
 
   @override
   Future<void> shutdown() async {
+    await session.runs.closeForExit();
     await session.detachAll();
     await ProcessRegistry.instance.stopAll();
     session.watches.close();

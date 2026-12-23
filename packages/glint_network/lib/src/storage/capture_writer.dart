@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io' as io;
 
+import 'package:sqlite3/sqlite3.dart' as sql;
 import 'package:vm_service/vm_service.dart';
 
 import '../alerts/alert_detector.dart';
@@ -165,7 +166,7 @@ class CaptureWriter {
       for (final entry in pending) {
         if (!vm.isConnected || !DateTime.now().isBefore(stopAt)) return;
         tried.add(entry.vmId);
-        await _fetchAndStoreBody(vm, sid, entry, searchOn: searchOn, timeout: flushFetchTimeout);
+        if (!await _fetchAndStoreBody(vm, sid, entry, searchOn: searchOn, timeout: flushFetchTimeout)) return;
       }
     }
   }
@@ -248,6 +249,7 @@ class CaptureWriter {
           iso.id,
           updatedSince: _lastCursorPerIsolate[iso.id],
         );
+        var retry = false;
         for (final req in profile.requests) {
           // D10 (audit phase-6): per-request try/catch so a single poisoned
           // request cannot drop the rest of the batch — and, crucially, the
@@ -256,20 +258,18 @@ class CaptureWriter {
           // it forever.
           try {
             if (!_captureFilter.shouldCapture(req.uri)) continue;
-            final isNew = _dao.upsertHttpRequest(sid, req, isolateId: iso.id);
             // RC2: URL searchable from first sight, not only after the body
             // backfill (which never ran for empty-body / given-up requests).
             // Only on isNew — the backfill's later full index (url + body
             // text) must not be clobbered by re-delivered updates.
-            if (searchOn && isNew) {
-              _dao.indexForSearch(
-                sessionId: sid,
-                vmId: req.id,
-                isolateId: iso.id,
-                url: req.uri.toString(),
-              );
-            }
+            _storeRequest(sid, req, iso.id, searchOn: searchOn);
             if (alertsOn) _detector.forHttpRequest(sid, req);
+          } on sql.SqliteException catch (e) {
+            retry = _canRetry(e);
+            io.stderr.writeln(
+              'CaptureWriter: ${retry ? 'will retry' : 'skipped'} request ${req.id} on ${iso.id}: ${e.message}',
+            );
+            if (retry) break;
           } catch (e) {
             io.stderr.writeln(
               'CaptureWriter: skipped request ${req.id} on ${iso.id}: $e',
@@ -277,13 +277,29 @@ class CaptureWriter {
           }
         }
         // Cursor advances only after the batch is durably processed.
-        _lastCursorPerIsolate[iso.id] = profile.timestamp;
+        if (!retry) _lastCursorPerIsolate[iso.id] = profile.timestamp;
       } catch (e, st) {
         if ('$e'.contains('Collected')) _ticksSinceRescan = _rescanEveryNTicks;
         io.stderr.writeln(
           'CaptureWriter _pollHttp(${iso.id}) failed: $e\n$st',
         );
       }
+    }
+  }
+
+  /// The row and its URL index land together, so a locked database retries both; a lasting index error keeps the row.
+  void _storeRequest(int sid, HttpProfileRequest req, String isolateId, {required bool searchOn}) {
+    try {
+      _dao.transaction(() {
+        final isNew = _dao.upsertHttpRequest(sid, req, isolateId: isolateId);
+        if (searchOn && isNew) {
+          _dao.indexForSearch(sessionId: sid, vmId: req.id, isolateId: isolateId, url: req.uri.toString());
+        }
+      });
+    } on sql.SqliteException catch (e) {
+      if (_canRetry(e)) rethrow;
+      _dao.upsertHttpRequest(sid, req, isolateId: isolateId);
+      io.stderr.writeln('CaptureWriter: stored request ${req.id} without indexing it: ${e.message}');
     }
   }
 
@@ -386,14 +402,15 @@ class CaptureWriter {
     );
     final searchOn = CapabilityConfig.instance.isEnabled(Category.search);
     for (final entry in pending) {
-      await _fetchAndStoreBody(vm, sid, entry, searchOn: searchOn);
+      if (!await _fetchAndStoreBody(vm, sid, entry, searchOn: searchOn)) return;
     }
   }
 
   /// Fetches one request's bodies from the VM and stores them, marking the row
   /// terminally fetched when the request is complete but body-less. Never
   /// throws. Shared by the periodic backfill and the teardown flush.
-  Future<void> _fetchAndStoreBody(
+  /// False when the database is locked or full, so the caller stops this pass.
+  Future<bool> _fetchAndStoreBody(
     VmClient vm,
     int sid,
     ({String vmId, String? isolateId, bool isComplete}) entry, {
@@ -401,22 +418,46 @@ class CaptureWriter {
     Duration? timeout,
   }) async {
     final isolateId = entry.isolateId ?? vm.isolateId;
-    if (isolateId == null) return;
+    if (isolateId == null) return true;
     try {
       final fetch = vm.getHttpProfileRequestForIsolate(isolateId, entry.vmId);
       final detail = await (timeout == null ? fetch : fetch.timeout(timeout));
       final hasBody = (detail.requestBody?.isNotEmpty ?? false) || (detail.responseBody?.isNotEmpty ?? false);
       if (hasBody) {
-        _dao.storeBodies(sid, detail);
-        if (searchOn) _indexForSearch(sid, detail, isolateId: isolateId);
+        try {
+          _dao.transaction(() {
+            final shared = _dao.storeBodies(sid, detail, searchable: searchOn);
+            if (searchOn) _indexForSearch(sid, detail, isolateId: isolateId, skip: shared);
+          });
+        } catch (e) {
+          if (e is sql.SqliteException && _canRetry(e)) rethrow;
+          _reportStoreFailure(entry.vmId, e);
+          _dao.storeBodies(sid, detail, searchable: false);
+        }
       } else if (entry.isComplete) {
         _dao.markBodiesFetched(sid, entry.vmId);
       } else {
         _dao.bumpBodyFetchAttempt(sid, entry.vmId);
       }
+    } on sql.SqliteException catch (e) {
+      _reportStoreFailure(entry.vmId, e);
+      if (_canRetry(e)) return false;
+      _dao.bumpBodyFetchAttempt(sid, entry.vmId);
     } catch (_) {
       _dao.bumpBodyFetchAttempt(sid, entry.vmId);
     }
+    return true;
+  }
+
+  /// Busy, locked, I/O and full-disk errors pass, so the same write is tried again instead of being skipped.
+  static bool _canRetry(sql.SqliteException e) => const {5, 6, 10, 13}.contains(e.resultCode);
+
+  final Set<String> _storeFailures = {};
+
+  void _reportStoreFailure(String vmId, Object error) {
+    if (!_storeFailures.add(vmId)) return;
+    final reason = error is sql.SqliteException ? error.message : error.runtimeType;
+    io.stderr.writeln('glint_network: could not store or index the body of $vmId: $reason');
   }
 
   /// On the first tick and every [_rescanEveryNTicks] ticks thereafter,
@@ -505,6 +546,7 @@ class CaptureWriter {
     int sessionId,
     HttpProfileRequest detail, {
     String? isolateId,
+    Set<String> skip = const {},
   }) {
     final url = detail.uri.toString();
     final reqHeaders = detail.request?.hasError == true ? null : detail.request?.headers;
@@ -516,8 +558,8 @@ class CaptureWriter {
       vmId: detail.id,
       isolateId: isolateId,
       url: url,
-      requestText: searchableText(detail.requestBody, reqCt),
-      responseText: searchableText(detail.responseBody, respCt),
+      requestText: skip.contains('request') ? null : searchableText(detail.requestBody, reqCt),
+      responseText: skip.contains('response') ? null : searchableText(detail.responseBody, respCt),
     );
   }
 }

@@ -11,6 +11,7 @@ Future<HostRun> _ffmpeg(List<String> args, PhaseReporter? phases, String phase) 
   final result = await (phases == null ? run() : phases.during(phase, run));
   if (!result.ok && result.err.contains("No such filter: 'drawtext'")) {
     throw MissingHostTool('ffmpeg',
+        lacks: 'drawtext filter',
         reason: 'this ffmpeg was built without the drawtext filter (libfreetype), which the test card needs');
   }
   return result;

@@ -170,6 +170,8 @@ Map<String, Object?> diffEndpointSummaries(
         },
         'p95LatencyMs': {'now': aP95, 'baseline': bP95},
         'count': {'now': a['count'], 'baseline': b['count']},
+        if (a['mocked'] != null || b['mocked'] != null)
+          'mocked': {'now': a['mocked'] ?? 0, 'baseline': b['mocked'] ?? 0},
       });
     }
   }

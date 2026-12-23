@@ -17,7 +17,7 @@ void main() {
       CapturesDatabase.open(dataDir: dir.path);
       dao = CapturesDao();
       // Three apps, ONE shared working directory (the #27 scenario).
-      for (final app in ['eatsapp', 'acme_pay', 'eats_driver']) {
+      for (final app in ['shopapp', 'acme_pay', 'shop_driver']) {
         dao.createSession(
           appName: app,
           vmServiceUri: 'ws://$app/ws',
@@ -43,10 +43,10 @@ void main() {
     });
 
     test('appNameContains is a substring match', () {
-      final rows = dao.listSessions(appNameContains: 'eats');
+      final rows = dao.listSessions(appNameContains: 'shop');
       expect(
         rows.map((r) => r['app_name']).toSet(),
-        {'eatsapp', 'eats_driver'},
+        {'shopapp', 'shop_driver'},
       );
     });
 

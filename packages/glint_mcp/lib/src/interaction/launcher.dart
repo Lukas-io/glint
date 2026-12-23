@@ -202,6 +202,7 @@ class AppLauncher {
               timeout: const Duration(seconds: 10), phase: 'adb force-stop');
       if (r.exitCode != 0) {
         final err = ((r.stderr as String?) ?? '').trim();
+        if (err.contains('found nothing to terminate')) return null;
         return err.isEmpty ? 'exit ${r.exitCode}' : err;
       }
       return null;

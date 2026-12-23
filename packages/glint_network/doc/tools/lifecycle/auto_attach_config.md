@@ -23,7 +23,7 @@ The file lives at `<data-dir>/auto-attach.json`:
 
 ```jsonc
 {
-  "allowed": ["eats_mobile", "eats_driver"],
+  "allowed": ["shop_app", "shop_driver"],
   "denied": ["iPhone 7"],
   "logBufferSize": 8000,
   "nativeLogs": true,
@@ -57,7 +57,7 @@ This closes the `claude mcp remove + claude mcp add --auto-attach=...` friction 
 ```jsonc
 {
   "enabled": true,
-  "allowed": ["eats_mobile"],
+  "allowed": ["shop_app"],
   "denied": [],
   "logBufferSize": 8000,
   "nativeLogs": true,
@@ -70,14 +70,14 @@ This closes the `claude mcp remove + claude mcp add --auto-attach=...` friction 
 ```jsonc
 {
   "action": "add",
-  "app": "eats_mobile",
+  "app": "shop_app",
   "alreadyPresent": false,
-  "allowed": ["eats_mobile"],
+  "allowed": ["shop_app"],
   "denied": [],
   "persisted": true,
   "filePath": "/Users/me/.../auto-attach.json",
   "nextSteps": [
-    "Tell the user: \"eats_mobile\" added to auto-attach. Effective on next MCP-host restart unless an env var or CLI flag overrides.",
+    "Tell the user: \"shop_app\" added to auto-attach. Effective on next MCP-host restart unless an env var or CLI flag overrides.",
     "auto_attach_config action:\"list\" — verify current state"
   ]
 }
@@ -112,12 +112,12 @@ This closes the `claude mcp remove + claude mcp add --auto-attach=...` friction 
 ```
 > network_attach
 < {attached:true, autoAttachSuggestion:{
-    appName:"Flutter - iPhone 17 - Package: eats_mobile",
-    pattern:"eats_mobile",
+    appName:"Flutter - iPhone 17 - Package: shop_app",
+    pattern:"shop_app",
     agentAction:"ASK THE USER..."}}
-> # agent to user: "Would you like glint_network to auto-attach to eats_mobile on future launches?"
+> # agent to user: "Would you like glint_network to auto-attach to shop_app on future launches?"
 > # user: "yes"
-> auto_attach_config action:"add" app:"eats_mobile"
-< {persisted:true, allowed:["eats_mobile"]}
-> # agent: "Done. eats_mobile will auto-attach next time you launch the MCP."
+> auto_attach_config action:"add" app:"shop_app"
+< {persisted:true, allowed:["shop_app"]}
+> # agent: "Done. shop_app will auto-attach next time you launch the MCP."
 ```

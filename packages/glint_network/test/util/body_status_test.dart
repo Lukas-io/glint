@@ -26,11 +26,11 @@ void main() {
         bodyStatusFor(row: row(size: -1, attempts: 0), which: 'response', hasBytes: false), {'bodyStatus': 'pending'});
   });
 
-  test('not fetched, attempts made -> unavailable (lost upstream)', () {
+  test('not fetched, attempts made -> unavailable (cause unknown)', () {
     final s = bodyStatusFor(row: row(size: -1, attempts: 3), which: 'response', hasBytes: false);
     expect(s['bodyStatus'], 'unavailable');
     expect(s['fetchAttempts'], 3);
-    expect(s['reason'], contains('evicted'));
+    expect(s['reason'], contains('never saved'));
   });
 
   group('sizeFields (#62: -1 chunked vs 0 empty)', () {

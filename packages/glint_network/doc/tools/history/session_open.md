@@ -31,14 +31,14 @@ The summary labels the session `live` (this server process is attached), `live, 
 
 ```json
 {
-  "summary": "Viewing session 13 (eats_mobile, ended) ...",
+  "summary": "Viewing session 13 (shop_app, ended) ...",
   "viewedSessionId": 13,
-  "appName": "eats_mobile",
+  "appName": "shop_app",
   "startedMs": ...,
   "endedMs": ...,
   "isLive": false,
   "isEnded": true,
-  "projectPath": "/Users/me/eats_mobile",
+  "projectPath": "/Users/me/shop_app",
   "note": "auth bug",
   "nextSteps": [
     "network_list — list the http requests in this session",

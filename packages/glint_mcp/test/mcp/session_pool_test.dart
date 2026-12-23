@@ -91,7 +91,7 @@ void main() {
       final a = await session.attach(vmUri: Uri.parse('http://127.0.0.1:1/a=/'), device: _device('A'));
       a
         ..displayName = 'Example Eats'
-        ..package = 'eats_mobile'
+        ..package = 'shop_app'
         ..deviceName = 'iPhone Air';
       final b = await session.attach(vmUri: Uri.parse('http://127.0.0.1:2/b=/'), device: _device('B'));
       b

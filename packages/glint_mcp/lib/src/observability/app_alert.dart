@@ -3,6 +3,7 @@ enum AlertKind {
   error,
   uncaught,
   overflow,
+  screen,
   http,
   terminated,
   disconnected;

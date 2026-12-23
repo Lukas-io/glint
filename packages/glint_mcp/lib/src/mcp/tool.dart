@@ -7,10 +7,13 @@ import '../../interaction.dart';
 import '../../observability.dart';
 import '../../perception.dart' show InspectorReadError, SurfaceReplyLine, appBusyCause, suggestIds;
 import '../../runtime.dart';
+import 'app_news_reply.dart';
 import 'arg_aliases.dart';
+import 'batch_runner.dart' show kBatchStepTools;
 import 'call_diagnostics.dart';
 import 'envelope.dart';
 import 'explore/recorder.dart' show ExploreCall;
+import 'runs/run_recorder.dart' show flowRecorderPurpose;
 import 'session.dart';
 import 'tool_args.dart';
 import 'tools/app_logs_tool.dart';
@@ -142,11 +145,13 @@ abstract class GlintTool {
     }
     final errors = tool.inputSchema.validate(args ?? const {}).where((e) => e.path.length <= 1).toList();
     if (errors.isEmpty) return null;
+    final holdsTypedText = const {'type', 'batch', 'record'}.contains(tool.name);
     return StructuredResponse.error(
       summary: '${tool.name}: invalid arguments',
       errorKind: GlintErrorKind.invalidArgument,
       detail: errors
-          .map((e) => '${e.path.isEmpty ? 'arguments' : e.path.join('.')}: ${e.details ?? e.error.name}')
+          .map((e) => '${e.path.isEmpty ? 'arguments' : e.path.join('.')}: '
+              '${holdsTypedText ? e.error.name : e.details ?? e.error.name}')
           .join('\n'),
       nextSteps: [
         'fix the arguments named in detail; accepted fields: '
@@ -281,7 +286,7 @@ abstract class GlintTool {
     GlintSession session,
     CallToolRequest request,
   ) async {
-    final start = DateTime.now();
+    var start = DateTime.now();
     Object? failure;
     final helpersBefore = ProcessRegistry.instance.startedCount;
     final aliasWarnings = <String>[];
@@ -296,6 +301,12 @@ abstract class GlintTool {
     final target = acceptsAllApps && requested == '*' ? null : requested;
     var app = session.active;
     if (session.active?.device.id case final id?) DeviceClaims().touch(id);
+    if (changesDevice(request.arguments ?? const {})) {
+      final matches = target == null ? null : session.matchApps(target);
+      final warning = await session.runs.beforeCall(matches == null ? app : matches.singleOrNull);
+      if (warning != null) aliasWarnings.add(warning);
+      start = DateTime.now();
+    }
     try {
       if (target == null) {
         response = observeRefusal(app, request.arguments ?? const {}) ??
@@ -365,15 +376,26 @@ abstract class GlintTool {
     }
     response = response.addWarnings(aliasWarnings);
     response = await _checkDeviceGone(session, app, response);
+    response = await _explainEnded(app, response);
     response = explainMissingBridge(response);
     response = _explainBreakpointPause(session, response);
     response = _warnSharedDevice(app, response);
     response = _warnLifecycleChecks(app, response);
     response = _warnSlept(start, response);
     response = _noteHelpers(helpersBefore, response);
+    if (!(CallProgress.current?.abandoned ?? false)) {
+      response = addAppNews(session, target == null ? session.active ?? app : app, app, response);
+    }
+    response = _hintCamera(target == null ? session.active ?? app : app, response);
     logCall(session, request, response, start,
         app: app, call: call, failure: failure, helpers: await helperFields(start));
     return response.toCallResult();
+  }
+
+  static StructuredResponse _hintCamera(AppSession? app, StructuredResponse response) {
+    if (app == null || (CallProgress.current?.abandoned ?? false)) return response;
+    final step = app.cameraHint.take(app.device, bundleId: app.bundleId);
+    return step == null ? response : response.copyWith(nextSteps: [...response.nextSteps, step]);
   }
 
   /// Says so when the call started a long-lived helper process, since it keeps running after the reply.
@@ -381,7 +403,7 @@ abstract class GlintTool {
     final started = ProcessRegistry.instance.startedSince(before);
     if (started.isEmpty) return response;
     final line =
-        'started helper process: ${started.map((h) => '${h.purpose}${h.device == null ? '' : ' on ${h.device}'} (pid ${h.pid})').join(', ')}; `session` lists them, detach or exit stops them';
+        'started helper process: ${started.map((h) => '${h.purpose == flowRecorderPurpose ? 'flow recorder (attach record:true)' : h.purpose}${h.device == null ? '' : ' on ${h.device}'} (pid ${h.pid})').join(', ')}; `session` lists them, detach or exit stops them';
     return response.copyWith(summary: '${response.summary}\n$line').mergeData({
       'helpersStarted': [for (final h in started) h.toReport()]
     });
@@ -481,6 +503,34 @@ abstract class GlintTool {
       nextSteps: [
         if (crash != null) 'this is a crash in the app, worth reporting to the user with the frames above',
         'relaunch the app, then `attach` again',
+      ],
+    );
+  }
+
+  /// A call that failed because the app is gone says the app ended, not that the connection dropped or no frame was drawn.
+  Future<StructuredResponse> _explainEnded(AppSession? app, StructuredResponse response) async {
+    const kinds = {
+      GlintErrorKind.connectionLost,
+      GlintErrorKind.appNotResumed,
+      GlintErrorKind.appUnresponsive,
+      GlintErrorKind.internal,
+      GlintErrorKind.backendToolError,
+    };
+    final kind = enumByName(GlintErrorKind.values, response.data?['errorKind'] as String?);
+    if (!routesByApp || app == null || app.deviceMode || !kinds.contains(kind)) return response;
+    await app.explainDrop();
+    final reason = app.endedReason ?? (app.droppedOnPurpose ? 'a change made through glint ended it' : null);
+    if (app.isLive || reason == null) return response;
+    app.news.endTold = true;
+    return StructuredResponse.error(
+      summary: 'the app ended: ${maskForReply(reason)}',
+      errorKind: GlintErrorKind.connectionLost,
+      detail: '${definition.name} found the app gone, or is what ended it',
+      nextSteps: [
+        if (app.bundleId ?? app.package case final id?)
+          'attach launch:"$id" to open it again'
+        else
+          'relaunch the app, then `attach` again',
       ],
     );
   }
@@ -611,7 +661,7 @@ abstract class GlintTool {
       return response;
     }
     if (present) return response;
-    await session.detach(deviceId: app.id);
+    await session.detach(deviceId: app.id, gone: true);
     return deviceGoneResponse(session, app);
   }
 
@@ -681,6 +731,15 @@ abstract class GlintTool {
       batchStep: batchStep,
     );
     if (call != null) session.explore.completeCall(app, call, definition.name, request.arguments, response);
+    final recorded = app ?? session.active;
+    final failedKind = response.isError ? (response.data?['errorKind'] as String?) : null;
+    session.runs.note(recorded,
+        tool: definition.name,
+        acted: failedKind != GlintErrorKind.invalidArgument.name && changesDevice(request.arguments ?? const {}),
+        args: request.arguments,
+        errorKind: failedKind,
+        start: start);
+    final usageFields = session.runs.usageFields(recorded?.id);
     final seq = session.actionLog.allocateSequence();
     final argKeys = UsageRecorder.argKeysFrom(request.arguments);
     final resultBytes = _resultBytes(response);
@@ -691,7 +750,7 @@ abstract class GlintTool {
           durationMs: elapsedMs,
           resultBytes: resultBytes,
           errorKind: errorKind,
-          diagnostics: {...diagnostics, ...helpers},
+          diagnostics: {...diagnostics, ...helpers, ...usageFields},
         );
 
     if (!response.isError) {
@@ -700,7 +759,9 @@ abstract class GlintTool {
         timestamp: start,
         tool: definition.name,
         elapsedMs: elapsedMs,
-        summary: _shortSummary(response.summary),
+        summary: _shortSummary(definition.name == 'get_scene'
+            ? 'read the screen (${response.summary.split('\n').length} lines)'
+            : maskForReply(_logText(response.summary, request.arguments))),
         args: _scrubArgs(request.arguments),
         armed: response.data?['armed'] as Map<String, Object?>?,
       ));
@@ -714,9 +775,12 @@ abstract class GlintTool {
       timestamp: start,
       tool: definition.name,
       elapsedMs: elapsedMs,
-      summary: _shortSummary(response.summary),
+      summary: _shortSummary(maskForReply(_logText(response.summary, request.arguments))),
       errorKind: errorKind,
-      detail: response.data?['detail'] as String?,
+      detail: switch (response.data?['detail']) {
+        final String detail => maskForReply(_logText(detail, request.arguments)),
+        _ => null,
+      },
       args: _scrubArgs(request.arguments),
     ));
     recordUsage(outcome: ToolOutcome.error, errorKind: errorKind.name);
@@ -743,23 +807,85 @@ abstract class GlintTool {
 
   int _resultBytes(StructuredResponse r) => r.wireBytes;
 
+  /// [text] without what was read off the screen: quoted strings the agent did not pass become their length, since they can be field values.
+  String _logText(String text, Map<String, Object?>? args) {
+    if (!kBatchStepTools.containsKey(definition.name) &&
+        !const {'batch', 'get_scene', 'record', 'resolve'}.contains(definition.name)) {
+      return text;
+    }
+    final passed = <Object?>{};
+    void collect(Object? value) {
+      if (value is Map) {
+        value.values.forEach(collect);
+      } else if (value is List) {
+        value.forEach(collect);
+      } else {
+        passed.add(value);
+      }
+    }
+
+    collect(_scrubArgs(args));
+    return text
+        .split('\n\n--- scene')
+        .first
+        .replaceAll(RegExp(r'\b(pinched|spread) .+? at \('), 'pinched at (')
+        .replaceAllMapped(RegExp('"([^"]*)"'), (m) => passed.contains(m[1]) ? m[0]! : '"<${m[1]!.length} chars>"');
+  }
+
   String _shortSummary(String s) {
     const max = 160;
     if (s.length <= max) return s;
     return '${s.substring(0, max - 1)}…';
   }
 
-  /// Drops the VM URI and keeps only the length of typed text, so the action log never holds what the agent typed.
+  /// Drops the VM URI and, in `type` calls and steps, every value not known to be safe, so the action log never holds what the agent typed.
   Map<String, Object?>? _scrubArgs(Map<String, Object?>? args) {
     if (args == null) return null;
+    final kept = {...args}..remove('vmUri');
+    if (definition.name == 'type') return _maskTypeArgs(kept);
+    if (definition.name != 'batch' && definition.name != 'record') return kept;
+    final known = registeredDefinition.inputSchema.properties ?? const {};
     return {
-      for (final e in args.entries)
-        if (e.key != 'vmUri')
-          e.key: definition.name == 'type' && e.key == 'text' && e.value is String
-              ? '<${(e.value as String).length} chars>'
-              : e.value,
+      for (final MapEntry(:key, :value) in kept.entries)
+        key: switch (value) {
+          final List steps when key == 'steps' => [for (final step in steps) _maskStep(step)],
+          _ when key != 'steps' && known.containsKey(key) => value,
+          _ => _masked(value),
+        },
     };
   }
+
+  static Object? _maskStep(Object? step) {
+    if (step is! Map) return _masked(step);
+    final tool = step['tool'];
+    final knownTool = kBatchStepTools.containsKey(tool);
+    if (knownTool && tool != 'type') return step;
+    return {
+      for (final MapEntry(:key, :value) in step.entries)
+        '$key': switch (value) {
+          _ when key == 'tool' && knownTool => value,
+          _ when key == 'app' || key == 'expectChange' => value,
+          final Map args when key == 'args' => _maskTypeArgs({for (final e in args.entries) '${e.key}': e.value}),
+          _ => _masked(value),
+        },
+    };
+  }
+
+  static Map<String, Object?> _maskTypeArgs(Map<String, Object?> args) => {
+        for (final MapEntry(:key, :value) in args.entries)
+          key: switch (value) {
+            null || bool() => value,
+            _ when const {'focus', 'glintId', 'into', 'app'}.contains(key) => value,
+            num() when key == 'keyDelayMs' || key == 'readyTimeoutMs' => value,
+            _ => _masked(value),
+          },
+      };
+
+  static Object? _masked(Object? value) => switch (value) {
+        null || bool() => value,
+        final String text => '<${text.length} chars>',
+        _ => '<hidden>',
+      };
 }
 
 /// The time a call may run before glint cancels it, unless its tool raises the ceiling for a wait the agent asked for.

@@ -9,6 +9,7 @@ when_to_use: When freeing disk space by removing sessions no longer worth keepin
 - The session is still capturing: call `network_detach` first. Delete refuses (`errorKind: "session_in_use"`) any session attached in this server, however many are attached, and any session another live server process sharing the DB still captures into (`session_list` shows it as `status: "live"` with `capturedElsewhere: true`).
 - You want to keep metadata but drop bodies — use `bodies_purge` instead.
 - You're not sure — call without `confirm:true` first for a dry-run that shows what would be deleted (counts included).
+- A confirmed delete also removes the `captures.db.pre-v*.bak` backups that hold the session; the dry run lists them in `backupsToDelete`.
 - The user might want it later — consider `session_export id:<n> format:"har"` as a backup first.
 
 ## Use this when
@@ -31,10 +32,10 @@ Two-phase by default. First call (no `confirm:true`): dry-run with full counts s
 Dry-run:
 ```json
 {
-  "summary": "DRY-RUN — would delete session 7 (eats_mobile) and 38 http, 12 log(s), 3 socket(s). Cannot be undone.",
+  "summary": "DRY-RUN — would delete session 7 (shop_app) and 38 http, 12 log(s), 3 socket(s). Cannot be undone.",
   "dryRun": true,
   "sessionId": 7,
-  "appName": "eats_mobile",
+  "appName": "shop_app",
   "startedMs": ..., "endedMs": ..., "note": "old debug",
   "counts": {"http":38, "sockets":3, "logs":12},
   "nextSteps": [
@@ -47,10 +48,10 @@ Dry-run:
 Confirmed:
 ```json
 {
-  "summary": "Deleted session 7 (eats_mobile) — 38 http, 12 log(s), 3 socket(s) removed.",
+  "summary": "Deleted session 7 (shop_app) — 38 http, 12 log(s), 3 socket(s) removed.",
   "deleted": true,
   "sessionId": 7,
-  "appName": "eats_mobile",
+  "appName": "shop_app",
   "counts": {"http":38, "sockets":3, "logs":12},
   "warnings": ["Disk space is NOT reclaimed yet — run db_vacuum to compact the file."],
   "nextSteps": [

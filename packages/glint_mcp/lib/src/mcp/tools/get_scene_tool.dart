@@ -125,9 +125,11 @@ class GetSceneTool extends GlintTool {
         );
       }
       final app = session.active;
-      final errorsFrom = app?.sceneErrorSeq ?? 0;
-      final renderErrors = app?.errors.since(errorsFrom) ?? const <FlutterErrorEntry>[];
-      final errorsThrough = app?.errors.lastSeq ?? 0;
+      final errorsFrom = app?.news.cursor ?? 0;
+      final renderErrors = [
+        for (final e in app?.news.untold() ?? const <FlutterErrorEntry>[])
+          if (e.kind != AlertKind.screen) e,
+      ];
       final checkViewports = subtree == null && (renderErrors.isNotEmpty || (app?.recheckViewports ?? false));
       final blankScrollables = checkViewports ? await emptyViewportCount(session.runtime) ?? 0 : 0;
       warnings.addAll([
@@ -234,9 +236,9 @@ class GetSceneTool extends GlintTool {
           textOnly: true,
         );
       }
-      if (app != null && subtree == null) {
-        app.sceneErrorSeq = errorsThrough;
-        app.recheckViewports = false;
+      if (app != null && !(CallProgress.current?.abandoned ?? false)) {
+        app.news.markTold(renderErrors);
+        app.recheckViewports = subtree != null && (app.recheckViewports || renderErrors.isNotEmpty);
       }
       return reply;
     });
@@ -352,10 +354,12 @@ class GetSceneTool extends GlintTool {
         surface.startsWith('app "') ||
         surface.startsWith('native screen "');
     final read = listed && !wholeScreen ? classifySurface(scene, owner: surface) : null;
+    final shown = listed ? NativeSceneReader.renderAsText(scene).trimRight() : null;
+    if (shown != null) session.active?.cameraHint.see(shown.split('\n'));
     return StructuredResponse(
       summary: [
         '--- device mode: ${surface ?? (ocr && listed ? 'text read off the screen' : 'nothing readable')} ---',
-        if (listed) NativeSceneReader.renderAsText(scene).trimRight(),
+        if (shown != null) shown,
       ].join('\n'),
       warnings: [if (problem != null) problem],
       nextSteps: [
@@ -398,6 +402,7 @@ class GetSceneTool extends GlintTool {
     final simulatorBundle = session.device is IosSimulator ? app?.bundleId : null;
     final listed = (surface != null || front != null || ocr) && !isSentinel && nativeScene.root.children.isNotEmpty;
     final read = isSentinel ? null : classifySurface(nativeScene, owner: surface);
+    if (read != null) app?.cameraHint.see([if (read.title != null) read.title!, ...read.texts]);
     final sent = capture == null || listed ? null : await session.modelImage(capture.path);
     final starved = (surface?.toLowerCase().contains('camera') ?? false) && await _cameraStarved(session);
     final readProblem = switch (nativeReader) {

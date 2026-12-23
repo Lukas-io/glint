@@ -3,6 +3,7 @@ enum Ability {
   notifications('notifications'),
   sensors('sensors'),
   record('record'),
+  flowRecording('flow recording'),
   media('media (pick works)'),
   locationPermission('location permission'),
   deviceStatus('device status'),
@@ -41,6 +42,10 @@ class DeviceAbilities {
 
 /// A paired physical iPhone: what glint cannot reach on it yet.
 const iphoneAbilities = DeviceAbilities({
+  Ability.flowRecording: (
+    reason: 'flow clips record iOS simulators only, not a physical iPhone',
+    instead: 'record steps:[…] touches:true captures a short sequence'
+  ),
   Ability.notifications: (
     reason: 'a physical iPhone gives glint no notification list',
     instead: 'test notifications on the iOS simulator'
@@ -60,4 +65,12 @@ const iphoneAbilities = DeviceAbilities({
   ),
   Ability.deviceBiometric: (reason: 'Face ID on a phone needs its owner', instead: null),
   Ability.shutdown: (reason: 'glint does not power off a phone', instead: 'kill_app to stop the app'),
+});
+
+/// An Android emulator or phone: what glint cannot do on it yet.
+const androidAbilities = DeviceAbilities({
+  Ability.flowRecording: (
+    reason: 'flow clips record iOS simulators only, not Android',
+    instead: 'record steps:[…] touches:true captures a short sequence'
+  ),
 });

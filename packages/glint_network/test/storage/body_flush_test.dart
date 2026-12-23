@@ -100,13 +100,13 @@ void main() {
       expect(warnings, isNot(contains('unrecoverable')));
     });
 
-    test('an ended session is told the bytes are unrecoverable', () {
+    test('an ended session is told the bytes are not stored', () {
       insertReq('r1');
       dao.endSession(sid);
       final scope = Scope(sessionId: sid, appName: 'app', isLive: false);
       final s = structured(noBodyResult(scope, 'r1', 'response', 'history', null));
       final warnings = (s['warnings'] as List).cast<String>().join(' ');
-      expect(warnings, contains('unrecoverable'));
+      expect(warnings, contains('never saved'));
       expect(warnings, isNot(contains('Retry in')));
     });
   });

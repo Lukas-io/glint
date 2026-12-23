@@ -214,7 +214,7 @@ class StepOutcome {
   String line({DateTime? origin}) {
     final fired = origin == null ? '' : ', fired at ${startedAt.difference(origin).inMilliseconds} ms';
     final app = args['app'];
-    return '$index. ${app == null ? '' : '[$app] '}$tool ${stepTarget(args)} → '
+    return '$index. ${app == null ? '' : '[$app] '}$tool ${stepTarget(tool, args)} → '
         '${isError ? "FAIL ${response.data?['errorKind']}: " : ""}'
         '${shortSummary(response.summary)}'
         '${changeUnknown ? " · changed unknown: $unknownReason" : changeCategory != null ? " · $changeCategory" : ""}'
@@ -261,6 +261,10 @@ Future<BatchRun> runBatchSteps(
     final step = steps[i];
     onStepStart?.call(i + 1, step.tool);
     final tool = kBatchStepTools[step.tool]!;
+    final routed = step.args['app'] == null ? null : session.matchApps('${step.args['app']}');
+    final recording = tool.changesDevice(step.args)
+        ? await session.runs.beforeCall(routed == null ? session.active : routed.singleOrNull)
+        : null;
     final start = DateTime.now();
     final since = CallProgress.current?.mark();
     Object? failure;
@@ -269,7 +273,7 @@ Future<BatchRun> runBatchSteps(
         arguments: {...step.args}
           ..remove('app')
           ..remove('expectChange'));
-    final aliasWarnings = <String>[];
+    final aliasWarnings = <String>[if (recording != null) recording];
     final invalid = GlintTool.checkArguments(tool.definition, own, warnings: aliasWarnings);
     if (budget != null && invalid == null && step.tool == 'wait_for') {
       holdWaitToBudget(own.arguments!, budget - clock.elapsed, aliasWarnings);
@@ -409,13 +413,17 @@ String shortSummary(String s) {
 }
 
 /// The most informative argument for a step's one-line label.
-String stepTarget(Map<String, Object?> a) {
-  for (final k in const [
-    'glintId', 'focus', 'targetGlintId', 'targetTextContent', //
-    'text', 'fromGlintId', 'direction', 'button', 'key',
-  ]) {
+String stepTarget(String tool, Map<String, Object?> a) {
+  final keys = tool == 'type'
+      ? const ['glintId', 'focus', 'text']
+      : const [
+          'glintId', 'focus', 'targetGlintId', 'targetTextContent', //
+          'text', 'fromGlintId', 'direction', 'button', 'key',
+        ];
+  for (final k in keys) {
     final v = a[k];
     if (v != null) {
+      if (tool == 'type' && k == 'text') return v is String ? 'text=<${v.length} chars>' : '';
       return '$k=${v is String && v.length > 30 ? '${v.substring(0, 29)}…' : v}';
     }
   }

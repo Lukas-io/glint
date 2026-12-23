@@ -33,8 +33,8 @@ A failed isolate does not fail the call while another one was cleared: it is lis
 ```json
 {
   "cleared": true,
-  "scope": {"sessionId": 14, "appName": "eats_mobile", "isLive": true},
-  "summary": "Live VM HTTP profile cleared for session 14 (eats_mobile): 1 of 1 isolate(s). Persistent DB is untouched (captured rows remain queryable).",
+  "scope": {"sessionId": 14, "appName": "shop_app", "isLive": true},
+  "summary": "Live VM HTTP profile cleared for session 14 (shop_app): 1 of 1 isolate(s). Persistent DB is untouched (captured rows remain queryable).",
   "liveSessionId": 14,
   "clearedIsolates": ["isolates/1234"],
   "warnings": ["The persistent DB is NOT cleared. Use session_delete or bodies_purge to remove historical rows."],

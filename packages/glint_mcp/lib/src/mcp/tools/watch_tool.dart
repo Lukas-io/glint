@@ -7,6 +7,7 @@ import '../tool.dart';
 import '../tool_args.dart';
 import '../watch_conditions.dart';
 import '../watch_registry.dart';
+import '../../runtime/app_agent.dart';
 
 /// Registers conditions on an app and returns at once; matches are appended as JSON lines to an events file a background shell monitor can follow.
 class WatchTool extends GlintTool {
@@ -28,11 +29,12 @@ class WatchTool extends GlintTool {
         description:
             'Hand the app to a human or a backend and be woken when it reacts (PIN, password, 2FA, sign-in, confirming a real-money or destructive step, a teammate\'s change): register the screen that follows their action, then ask them and end the turn. wait_for blocks one call for 60 s at most and is for what you just caused. '
             'Returns at once; glint appends one JSON line per event to an events file, and you follow it by running the `tail -n0 -F <file>` line from nextSteps as a background shell monitor (clients do not show server notifications to an idle model). '
-            'op: add (default; conditions:[…], any one matching fires), list, cancel (id, or all:true), events (sinceSeq, for clients that poll instead of tailing). '
+            'op: add (default; conditions:[…], any one matching fires, or id:"auto"), list, cancel (id, or all:true), events (sinceSeq, for clients that poll instead of tailing). '
             'Conditions: {text|glintId, state:appears|disappears}, {route:"/home"} (empty = any change), {overlay:appears|dismisses} (dialog, sheet, system surface), {log:"<regex>"} (new app log lines), {errors:true} (each new distinct Flutter error, with its summary and file:line; repeats stay quiet), {alerts:["error","uncaught","overflow","http","terminated"]} (what the app reports itself, read from the framework and the VM, not its logs: overflow carries amount and edge, http is a 4xx/5xx or transport failure with method, url and status, terminated says the app died and why; disconnected is opt-in and reports a lost VM connection and its return, never counted as terminated), {lint:true|[rules]} (UX lint of the live layout, kind lint events: overflow, keyboard (focused field under the keyboard), insets (content under the status bar or home indicator), tapTarget (under minTapTarget, default 44), clippedText, lines (headline past maxHeadlineLines, default 2); each finding has the rule, widget, glintId, file:line and measured numbers, once per problem; checked when the screen changes and has settled, off unless armed; a lintError event with errorKind, detail and nextSteps when the check cannot run: once, then glint retries unless it did not compile). '
             'allApps:true (or app:"*") takes alert conditions only and covers every attached app, apps attached later included; each event names app and device, and one `op:events` drains them all. '
             'Options: label, once (default true; false for allApps or lint), timeoutMs (default 1800000, max 21600000). Scene conditions are read about every 1.5 s, backing off while the app is locked or unresponsive. '
-            'A watch ends with an `ended` event on timeout, cancel or detach. errorKind: invalidArgument, flutterModeRequired (device mode), sessionNotAttached.',
+            'Every Flutter attach already starts watch "auto" for errors the app reports (thrown, uncaught, overflow), error text it shows on screen (wording like "something went wrong", "failed to load" or a raw exception; debug builds only; the user adds phrases with GLINT_ERROR_TEXT in the MCP config) and the app ending; op:cancel id:"auto" turns it off for that app (all:true leaves it), op:add id:"auto" turns it back on. A failed request that neither throws nor shows such text is not reported (requests are, only if HTTP profiling was already on at attach), nor is other wording: add {text:…} or {alerts:["http"]} with once:false for those. An app relaunched outside glint is not watched until you attach again. '
+            'Watches wait through a relaunch or crash of their app and resume on the next attach. A watch ends with an `ended` event on timeout, cancel or session op:detach. errorKind: invalidArgument, flutterModeRequired (device mode), sessionNotAttached.',
         inputSchema: ObjectSchema(
           properties: {
             'op': Schema.string(description: 'add | list | cancel | events. Default add.'),
@@ -52,7 +54,7 @@ class WatchTool extends GlintTool {
                       Schema.bool(description: 'true: fire once for each new distinct app error; repeats do not fire.'),
                   'alerts': Schema.list(
                     description:
-                        'Any of error, uncaught, overflow, http, terminated, disconnected (opt-in). errors:true is error + uncaught + overflow.',
+                        'Any of error, uncaught, overflow, screen (error text shown), http, terminated, disconnected (opt-in). errors:true is error + uncaught + overflow.',
                     items: Schema.string(),
                   ),
                   'lint': Schema.combined(
@@ -73,7 +75,9 @@ class WatchTool extends GlintTool {
             'once': Schema.bool(
                 description: 'op=add: end after the first match. Default true, false with allApps or lint.'),
             'timeoutMs': Schema.int(description: 'op=add: 1000-21600000. Default 1800000 (30 min).'),
-            'id': Schema.string(description: 'op=cancel: watch id from add or list. op=events: only that watch.'),
+            'id': Schema.string(
+                description:
+                    'op=cancel: watch id from add or list. op=events: only that watch. op=add: "auto" turns the automatic watcher back on.'),
             'all': Schema.bool(
                 description:
                     'op=cancel: cancel every watch (those of the named app only when app is given; app:"*" cancels all-apps watches too).'),
@@ -100,7 +104,27 @@ class WatchTool extends GlintTool {
     };
   }
 
+  StructuredResponse _restoreAuto(GlintSession session) {
+    final app = session.active;
+    if (app == null) throw SessionNotAttachedError(missing: 'watch');
+    if (app.deviceMode) {
+      return StructuredResponse.error(
+        summary: 'device mode has no Flutter tree or app logs to watch',
+        errorKind: GlintErrorKind.flutterModeRequired,
+        nextSteps: const ['attach to the Flutter debug app (without mode:"device")'],
+      );
+    }
+    final registry = session.watches..restoreAuto(app);
+    final monitor = 'tail -n0 -F ${registry.events.path}';
+    return StructuredResponse(
+      summary: 'the automatic watcher is on for ${app.label}',
+      nextSteps: ['run `$monitor` in a monitor that wakes you per line, if none is running'],
+      data: {'watch': WatchRegistry.autoId, 'eventsFile': registry.events.path, 'monitor': monitor},
+    );
+  }
+
   Future<StructuredResponse> _add(GlintSession session, Map<String, Object?> args, CallToolRequest request) async {
+    if (args['id'] == WatchRegistry.autoId) return _restoreAuto(session);
     final parsed = parseWatchConditions(args['conditions'], max: _maxConditions);
     if (parsed.error != null) return parsed.error!;
     final timeoutMs = argInt(args, 'timeoutMs') ?? WatchRegistry.defaultTimeoutMs;
@@ -205,20 +229,43 @@ class WatchTool extends GlintTool {
   StructuredResponse _list(GlintSession session, CallToolRequest request) {
     final registry = session.watches;
     final watches = _listed(session, request);
+    final scoped = request.arguments?['app'] == null || request.arguments?['app'] == '*' ? null : session.active;
+    final autos = [
+      for (final a in registry.autoWatched)
+        if (scoped == null || identical(a, scoped)) a,
+    ];
     return StructuredResponse(
-      summary: watches.isEmpty
+      summary: watches.isEmpty && autos.isEmpty
           ? 'no active watches'
           : [
+              for (final a in autos)
+                '${WatchRegistry.autoId} on ${a.label} · started by attach · '
+                    '${registry.autoFull(a) ? 'stopped at its event limit, only the app ending is written; watch op:add id:"auto" restarts it' : 'new app errors and the app ending'}'
+                    '${a.watchesScreenText ? ', error text on screen$_ownPhrases' : '; on-screen text is not covered (no in-app agent: release or profile build, or its install failed)'}',
               for (final w in watches)
                 '${w.id}${w.label == null ? '' : ' "${w.label}"'} on ${w.target} · ${_state(registry, w)} · '
                     '${w.once ? 'once' : 'repeating'} · ${WatchRegistry.timeLeft(w)} left · ${w.matches} match(es) · '
                     '${w.conditions.map((c) => c.spec.describe).join('; ')}',
             ].join('\n'),
       nextSteps: [
-        if (watches.isEmpty) 'watch conditions:[…] to register one' else 'tail -n0 -F ${registry.events.path}',
+        if (watches.isEmpty && autos.isEmpty)
+          'watch conditions:[…] to register one'
+        else
+          'tail -n0 -F ${registry.events.path}',
       ],
       data: {
-        'watches': [for (final w in watches) _watchJson(registry, w)],
+        'watches': [
+          for (final a in autos)
+            {
+              'id': WatchRegistry.autoId,
+              'app': a.label,
+              'auto': true,
+              'screenText': a.watchesScreenText,
+              if (a.watchesScreenText && errorTextPhrases.isNotEmpty) 'extraPhrases': errorTextPhrases,
+              if (registry.autoFull(a)) 'eventLimit': true,
+            },
+          for (final w in watches) _watchJson(registry, w),
+        ],
         'eventsFile': registry.events.path,
         'lastSeq': registry.events.lastSeq,
       },
@@ -254,6 +301,23 @@ class WatchTool extends GlintTool {
         errorKind: GlintErrorKind.invalidArgument,
         detail: 'active: ${registry.active.isEmpty ? 'none' : registry.active.map((w) => w.id).join(', ')}',
         nextSteps: const ['watch op:cancel id:"w1"', 'or watch op:cancel all:true'],
+      );
+    }
+    if (id == WatchRegistry.autoId) {
+      final app = session.active;
+      if (app == null || !registry.cancelAuto(app)) {
+        return StructuredResponse.error(
+          summary: 'the automatic watcher is not on${app == null ? '' : ' for ${app.label}'}',
+          errorKind: GlintErrorKind.invalidArgument,
+          nextSteps: const ['pass app:"<name>" to pick the app; watch op:list shows where it is on'],
+        );
+      }
+      return StructuredResponse(
+        summary: 'cancelled the automatic watcher for ${app.label}; it stays off across relaunches this session',
+        data: {
+          'cancelled': [id],
+          'active': registry.active.length
+        },
       );
     }
     if (id != null) {
@@ -326,6 +390,7 @@ class WatchTool extends GlintTool {
   }
 
   static String _state(WatchRegistry registry, Watch w) {
+    if (w.parked) return 'waiting for ${w.target} to be attached again';
     if (!w.needsScene) return 'listening to logs and alerts';
     final hold = registry.holdReason(w.app!);
     return hold == null ? 'reading about every 1.5 s' : 'backing off: $hold';
@@ -345,3 +410,7 @@ class WatchTool extends GlintTool {
         if (w.needsScene && registry.holdReason(w.app!) != null) 'holdReason': registry.holdReason(w.app!),
       };
 }
+
+/// The active extra phrases, as `watch op:list` names them.
+String get _ownPhrases =>
+    errorTextPhrases.isEmpty ? '' : ' (also yours: ${errorTextPhrases.map((p) => '"$p"').join(', ')})';

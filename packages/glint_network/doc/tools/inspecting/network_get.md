@@ -104,7 +104,7 @@ Other fields that appear when present: `request.error` / `response.error` (in pl
 
 **`contentLength` vs `sizeKnown` (#62).** A `contentLength` is a real byte count (`0` = the message genuinely had no body). When the size was unknown ahead of the body (chunked transfer-encoding, or no `Content-Length` header) you get `sizeKnown: false` *instead of* a misleading `contentLength: -1` — the true size is only known once the body is read. Pair it with `bodyStatus` to tell a streamed-but-present body (`sizeKnown:false` + `bodyStatus:"stored"`) from a genuinely empty one (`contentLength:0` + `bodyStatus:"empty"`).
 
-**`bodyStatus` (#59).** Every request/response carries one of: `stored` (bytes present), `empty` (server sent no body), `pending` (the async body backfill has not run yet — retry in ~2s or read live), or `unavailable` (the body was lost before capture; `fetchAttempts` + `reason` explain). This is what stops "no body" from being ambiguous.
+**`bodyStatus` (#59).** Every request/response carries one of: `stored` (bytes present), `empty` (the message had no body), `pending` (the async body backfill has not run yet: retry in ~2s or read live), `evicted` (removed by the database size cap), `purged` (removed by `bodies_purge`), or `unavailable` (not stored, cause unknown: never saved, or removed since). The last three carry a `reason` and a `nextStep`. When a body is not stored but the search index still holds its text, that text is returned with `bodySource:"search-index"` and a warning that it may not match byte for byte.
 
 Errors (each carries `nextSteps`):
 

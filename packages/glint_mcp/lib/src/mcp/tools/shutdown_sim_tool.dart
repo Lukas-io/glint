@@ -37,7 +37,8 @@ class ShutdownSimTool extends GlintTool {
       );
 
   @override
-  Duration callCeiling(GlintSession session, Map<String, Object?> args) => const Duration(minutes: 2);
+  Duration callCeiling(GlintSession session, Map<String, Object?> args) =>
+      Duration(minutes: session.runs.recordingAny ? 15 : 2);
 
   @override
   Future<StructuredResponse> handle(GlintSession session, CallToolRequest request) async {
@@ -62,11 +63,14 @@ class ShutdownSimTool extends GlintTool {
       ];
       if (foreign.isNotEmpty && !force) return _notOwned(foreign);
       final done = <String>[];
+      for (final app in session.apps) {
+        app.expectExit();
+      }
+      await session.detachAll();
       for (final d in scan.devices) {
         final err = await launcher.shutdown(d.platform, d.id, adbPath: adbPath);
         done.add(err == null ? d.id : '${d.id} (failed: $err)');
       }
-      await session.detachAll();
       return StructuredResponse(
         summary: 'shut down ${scan.devices.length} device(s)',
         data: {'shutDown': done},

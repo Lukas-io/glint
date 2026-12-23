@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart' as sql;
 
+import 'captures_db.dart' show livePids;
 import 'schema.dart';
 import '../util/data_dir.dart';
 import '../util/network_env.dart';
@@ -59,7 +60,7 @@ class CapturesDatabase {
         db.execute('PRAGMA busy_timeout = 5000');
         db.execute('PRAGMA foreign_keys = ON');
         _enableWal(db);
-        _backupBeforeMigration(db, dir);
+        if (_storedVersion(db) != currentVersion) _backupBeforeMigration(db, dir);
         _pruneStaleBackups(dir);
         try {
           _migrate(db);
@@ -67,6 +68,7 @@ class CapturesDatabase {
           db.close();
           rethrow;
         }
+        _register(db);
 
         if (dataDir == null && dir != candidates.first) {
           stderr.writeln(
@@ -89,10 +91,82 @@ class CapturesDatabase {
     );
   }
 
+  /// Records this process as one that reads shared bodies; skipped without waiting while another process holds the write lock.
+  void register() {
+    if (!isEphemeral) _register(_db);
+  }
+
+  static void _register(sql.Database db) {
+    db.execute('PRAGMA busy_timeout = 0');
+    try {
+      db.execute('INSERT OR IGNORE INTO server_processes(pid, started_at) VALUES (?,?)',
+          [pid, DateTime.now().millisecondsSinceEpoch]);
+    } on sql.SqliteException catch (e) {
+      if (!isBusy(e)) rethrow;
+    } finally {
+      db.execute('PRAGMA busy_timeout = 5000');
+    }
+  }
+
+  static bool isBusy(sql.SqliteException e) => e.resultCode == 5 || e.resultCode == 6;
+
   /// How long the automatic pre-migration backup is kept.
   static const backupRetention = Duration(days: 14);
 
   static final RegExp _backupName = RegExp(r'^captures\.db\.pre-v\d+\.bak$');
+
+  /// Upgrades from this version only add objects; the body conversion takes its own backup later, off the startup path.
+  static const _additiveOnlyFrom = 14;
+
+  /// The backups holding requests a purge with these filters would remove, or the session itself.
+  List<String> backupsHolding({int? sessionId, int? olderThanMs}) {
+    if (isEphemeral) return const [];
+    return [
+      for (final f in File(path).parent.listSync())
+        if (f is File && _backupName.hasMatch(p.basename(f.path)) && _holds(f.path, sessionId, olderThanMs))
+          p.basename(f.path),
+    ];
+  }
+
+  static bool _holds(String backup, int? sessionId, int? olderThanMs) {
+    final query = olderThanMs == null
+        ? 'SELECT 1 FROM sessions WHERE id = ?1 LIMIT 1'
+        : 'SELECT 1 FROM http_requests WHERE start_us < ?2 AND (?1 IS NULL OR session_id = ?1) LIMIT 1';
+    try {
+      final db = sql.sqlite3.open(backup, mode: sql.OpenMode.readOnly);
+      try {
+        return db.select(query, [sessionId, if (olderThanMs != null) olderThanMs * 1000]).isNotEmpty;
+      } finally {
+        db.close();
+      }
+    } on sql.SqliteException {
+      return true;
+    }
+  }
+
+  /// Deletes [backups] and unfinished copies so removed data does not survive in them, and tells a copy in progress to discard itself.
+  void deleteBackups(List<String> backups) {
+    if (isEphemeral) return;
+    _db.execute("INSERT INTO _meta(key, value) VALUES ('purge_epoch', '1') "
+        'ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1');
+    final dir = File(path).parent;
+    for (final f in dir.listSync()) {
+      final name = p.basename(f.path);
+      if (f is File && (backups.contains(name) || _partialName.hasMatch(name))) f.deleteSync();
+    }
+  }
+
+  static final RegExp _partialName = RegExp(r'^captures\.db\.pre-v\d+\.bak\.partial-(\d+)');
+
+  /// Removes copies a killed process left unfinished.
+  static void removeDeadPartials(String dir) {
+    for (final f in Directory(dir).listSync()) {
+      final writer = int.tryParse(_partialName.firstMatch(p.basename(f.path))?.group(1) ?? '');
+      if (f is! File || writer == null) continue;
+      final since = f.statSync().modified.millisecondsSinceEpoch;
+      if (writer == pid || !livePids({writer: since}).contains(writer)) f.deleteSync();
+    }
+  }
 
   static int _storedVersion(sql.Database db) {
     try {
@@ -108,7 +182,7 @@ class CapturesDatabase {
     final off = networkEnv['GLINT_NETWORK_NO_MIGRATION_BACKUP']?.trim().toLowerCase();
     if (off == 'true' || off == '1' || off == 'yes' || off == 'on') return;
     final version = _storedVersion(db);
-    if (version == 0 || version >= currentVersion) return;
+    if (version == 0 || version >= _additiveOnlyFrom) return;
     final target = p.join(dir, 'captures.db.pre-v$version.bak');
     if (File(target).existsSync()) return;
     final partial = '$target.partial-$pid';
@@ -150,6 +224,7 @@ class CapturesDatabase {
   /// Deletes automatic pre-migration backups older than [backupRetention].
   static void _pruneStaleBackups(String dir) {
     try {
+      removeDeadPartials(dir);
       final cutoff = DateTime.now().subtract(backupRetention);
       for (final f in Directory(dir).listSync()) {
         if (f is File && _backupName.hasMatch(p.basename(f.path)) && f.statSync().modified.isBefore(cutoff)) {
@@ -182,11 +257,21 @@ class CapturesDatabase {
     }
   }
 
+  /// Short enough that the MCP host is still waiting for the handshake.
+  static const _migrationLockWait = Duration(seconds: 25);
+
   /// Each step reads the version inside an IMMEDIATE transaction, so server processes starting together on one DB apply it once instead of racing.
   static void _migrate(sql.Database db) {
+    if (_storedVersion(db) == currentVersion) return;
+    final deadline = DateTime.now().add(_migrationLockWait);
     db.execute('CREATE TABLE IF NOT EXISTS _meta (key TEXT PRIMARY KEY, value TEXT)');
     while (true) {
-      db.execute('BEGIN IMMEDIATE');
+      try {
+        db.execute('BEGIN IMMEDIATE');
+      } on sql.SqliteException catch (e) {
+        if (!isBusy(e) || DateTime.now().isAfter(deadline)) rethrow;
+        continue;
+      }
       try {
         final row = db.select("SELECT value FROM _meta WHERE key='schema_version'");
         final version = row.isEmpty ? 0 : int.tryParse(row.first['value'] as String? ?? '0') ?? 0;
@@ -201,7 +286,11 @@ class CapturesDatabase {
         final next = version == 0 ? currentVersion : version + 1;
         final stmts = version == 0 ? initialSchema : _migrationFor(version, next);
         for (final stmt in stmts) {
-          db.execute(stmt);
+          try {
+            db.execute(stmt);
+          } on sql.SqliteException catch (e) {
+            if (!e.message.startsWith('duplicate column name')) rethrow;
+          }
         }
         db.execute(
           "INSERT OR REPLACE INTO _meta(key,value) VALUES ('schema_version','$next')",
@@ -230,11 +319,13 @@ class CapturesDatabase {
     if (from == 11 && to == 12) return migrationV11toV12;
     if (from == 12 && to == 13) return migrationV12toV13;
     if (from == 13 && to == 14) return migrationV13toV14;
+    if (from == 14 && to == 15) return migrationV14toV15;
     throw StateError('No migration defined for $from → $to.');
   }
 
   void close() {
     try {
+      _db.execute('DELETE FROM server_processes WHERE pid=?', [pid]);
       _db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
       _db.execute('PRAGMA optimize');
     } catch (_) {/* best effort */}

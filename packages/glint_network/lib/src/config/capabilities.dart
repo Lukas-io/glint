@@ -25,6 +25,9 @@ enum Category {
   /// Read-only SQL escape hatch: network_query.
   sql('sql'),
 
+  /// In-app HTTP mocking and fault injection: network_mock / network_unmock.
+  mock('mock'),
+
   /// Admin: ignored_hosts (host/path skiplist — a denylist, not an allowlist).
   admin('admin');
 

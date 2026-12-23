@@ -46,8 +46,8 @@ Success: the full `network_attach` reply (see [`network_attach`](network_attach.
 ```json
 {
   "attached": true,
-  "summary": "Attached to eats_mobile, capturing HTTP+sockets+logs into session 14.",
-  "scope": {"sessionId": 14, "appName": "eats_mobile", "isLive": true},
+  "summary": "Attached to shop_app, capturing HTTP+sockets+logs into session 14.",
+  "scope": {"sessionId": 14, "appName": "shop_app", "isLive": true},
   "liveSessionId": 14,
   "waitedMs": 7420,
   "polls": 8,
@@ -60,7 +60,7 @@ Already attached (success):
 {
   "attached": true,
   "alreadyAttached": true,
-  "summary": "Already attached to eats_mobile in session 14; reusing it, nothing new was started.",
+  "summary": "Already attached to shop_app in session 14; reusing it, nothing new was started.",
   "liveSessionId": 14,
   "waitedMs": 30,
   "polls": 1
@@ -108,7 +108,7 @@ Without `appNameContains`, the timeout `nextSteps` also suggest passing it when 
 
 App still building:
 ```
-> network_wait_for_app appNameContains:"eats_mobile" timeoutMs:120000
+> network_wait_for_app appNameContains:"shop_app" timeoutMs:120000
 < {attached:true, liveSessionId:14, waitedMs:41200, polls:42}
 ```
 
