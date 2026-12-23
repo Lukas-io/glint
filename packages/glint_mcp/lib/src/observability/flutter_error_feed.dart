@@ -5,6 +5,8 @@ import 'package:glint_core/glint_core.dart' show redactSecrets;
 import 'app_alert.dart';
 import 'app_log_buffer.dart';
 
+const _screenLibrary = 'screen';
+
 /// One distinct error the app reported, with how often and where.
 class FlutterErrorEntry {
   FlutterErrorEntry({
@@ -41,6 +43,7 @@ class FlutterErrorEntry {
 
   /// `overflow` for a RenderFlex or RenderBox overflow, `uncaught` for an error nothing caught, else `error`.
   AlertKind get kind {
+    if (library == _screenLibrary) return AlertKind.screen;
     if (OverflowInfo.parse(summary) != null) return AlertKind.overflow;
     return library == 'uncaught' ? AlertKind.uncaught : AlertKind.error;
   }
@@ -180,6 +183,8 @@ class FlutterErrorFeed {
         _addAgentFlutterError(data);
       case 'uncaught':
         _addAgentUncaught(data);
+      case 'screen':
+        _addScreenText(data);
     }
   }
 
@@ -202,6 +207,16 @@ class FlutterErrorFeed {
     final location =
         scanner._widgetLocation(lines) ?? scanner._frameLocation(lines) ?? scanner._frameLocation(stackLines);
     _record(summary, location, hint, FlutterErrorChannel.agent);
+  }
+
+  void _addScreenText(Map<String, Object?> data) {
+    final text = data['summary'];
+    if (text is! String) return;
+    final route = data['route'];
+    final shown = maskForReply(text.replaceAll(RegExp(r'\s+'), ' ').trim());
+    final clipped = shown.length > 100 ? '${shown.substring(0, 99)}…' : shown;
+    final where = route is String && route.isNotEmpty ? ' on route $route' : '';
+    _record('error text on screen: "$clipped"$where', null, _screenLibrary, FlutterErrorChannel.agent);
   }
 
   void _addAgentUncaught(Map<String, Object?> data) {
@@ -252,7 +267,7 @@ class FlutterErrorFeed {
         _entries[existing.key] = existing;
       }
       existing.library ??= library;
-      if (existing._alertedRun != _run) {
+      if (existing._alertedRun != _run || library == _screenLibrary) {
         existing._alertedRun = _run;
         if (!_new.isClosed) _new.add(existing);
       }

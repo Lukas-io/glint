@@ -80,8 +80,9 @@ class AppNews {
       final count = entries.fold(0, (n, e) => n + e.countSince(from));
       if (count == 0) continue;
       final first = entries.first;
-      final repeat = told != null && told.run == _run;
-      final counts = !repeat && !first.isImage;
+      final onScreen = first.kind == AlertKind.screen;
+      final repeat = !onScreen && told != null && told.run == _run;
+      final counts = !repeat && !first.isImage && !onScreen;
       if (counts && listed != null && fresh >= listed) {
         more++;
         final start = entries.map((e) => e.firstSeq).reduce(min) - 1;

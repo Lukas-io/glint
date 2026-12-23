@@ -100,6 +100,9 @@ class AppSession {
 
   bool _terminationAnnounced = false;
 
+  /// Whether error text the app shows on screen is noticed, which takes the in-app agent.
+  bool get watchesScreenText => switch (runtime) { final rt? => AppAgent.of(rt)?.installed ?? false, null => false };
+
   /// The errors this app reported since attach.
   late final FlutterErrorFeed errors;
 

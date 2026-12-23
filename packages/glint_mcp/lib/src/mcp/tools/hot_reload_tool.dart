@@ -4,7 +4,7 @@ import 'dart:math' show min;
 import 'package:dart_mcp/server.dart';
 import 'package:vm_service/vm_service.dart';
 
-import '../../../observability.dart' show CallProgress, FlutterErrorEntry;
+import '../../../observability.dart' show AlertKind, CallProgress, FlutterErrorEntry;
 
 import '../../../interaction.dart';
 import '../../../runtime.dart' show RuntimeUnresponsiveError;
@@ -89,7 +89,10 @@ class HotReloadTool extends GlintTool {
       final touches = restart && app != null && app.showTouches ? await app.setShowTouches(true) : null;
       phase = 'settling and watching for errors';
       await _awaitAfterglow(session);
-      final errors = app?.errors.since(errorsBefore) ?? const <FlutterErrorEntry>[];
+      final errors = [
+        for (final e in app?.errors.since(errorsBefore) ?? const <FlutterErrorEntry>[])
+          if (e.kind != AlertKind.screen) e,
+      ];
       app?.recheckViewports = true;
       if (!(CallProgress.current?.abandoned ?? false)) app?.news.markTold(errors);
       final blankScrollables = await _blankScrollables(session);

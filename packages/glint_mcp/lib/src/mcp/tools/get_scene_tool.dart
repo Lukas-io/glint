@@ -126,7 +126,10 @@ class GetSceneTool extends GlintTool {
       }
       final app = session.active;
       final errorsFrom = app?.news.cursor ?? 0;
-      final renderErrors = app?.news.untold() ?? const <FlutterErrorEntry>[];
+      final renderErrors = [
+        for (final e in app?.news.untold() ?? const <FlutterErrorEntry>[])
+          if (e.kind != AlertKind.screen) e,
+      ];
       final checkViewports = subtree == null && (renderErrors.isNotEmpty || (app?.recheckViewports ?? false));
       final blankScrollables = checkViewports ? await emptyViewportCount(session.runtime) ?? 0 : 0;
       warnings.addAll([

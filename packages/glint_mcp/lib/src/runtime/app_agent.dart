@@ -4,7 +4,7 @@ import 'flutter_runtime.dart';
 import 'vm_service_runtime.dart';
 
 /// The service extension the agent registers; the version suffix makes a newer glint install its own beside an older one.
-const String kAgentExtension = 'ext.flutter.glintAgent12';
+const String kAgentExtension = 'ext.flutter.glintAgent13';
 
 /// The Flutter library the agent is compiled in: it sees the binding, gestures, focus, editing and `characters`.
 const String _agentLibrary = 'widgets/editable_text.dart';
@@ -33,6 +33,9 @@ class AppAgent {
 
   /// The app's clock minus glint's in milliseconds, or null before the first install reply.
   int? get clockOffsetMs => _clockOffsetMs;
+
+  /// Whether the agent runs in the current isolate, which needs a debug build.
+  bool get installed => _installedIn == runtime.flutterIsolateId;
 
   /// Whether the app draws each touch; put back whenever the agent installs into a fresh isolate (attach, hot restart).
   bool showTouches = false;
@@ -450,7 +453,7 @@ const String _source = r'''
     return {'status': 'unknownOp'};
   }
   try {
-    b.registerServiceExtension(name: 'glintAgent12', callback: handle);
+    b.registerServiceExtension(name: 'glintAgent13', callback: handle);
   } catch (e) {
     return 'present ' + DateTime.now().millisecondsSinceEpoch.toString();
   }
@@ -458,6 +461,73 @@ const String _source = r'''
   final scheduled = owner.onBuildScheduled;
   owner.onBuildScheduled = () { lastBuild = DateTime.now().millisecondsSinceEpoch; buildCount++; scheduled?.call(); };
   AppLifecycleListener(onStateChange: (s) => b.postEvent('glint.lifecycle', {'state': s.name}));
+  final errorWording = RegExp(r"something went wrong|an error (has )?occurred|unexpected error|failed to load|(couldn.?t|could not) load|unable to connect", caseSensitive: false);
+  final errorRaw = RegExp(r"SocketException|Exception:|is not a subtype of");
+  var shownErrors = <String>{};
+  var scanEvery = 1000;
+  var lastScanAt = 0;
+  var scanArmed = false;
+  bool onScreen(RenderObject ro) {
+    final view = b.platformDispatcher.implicitView;
+    if (view == null || ro is! RenderBox || !ro.attached || !ro.hasSize || ro.size.isEmpty) return false;
+    RenderObject? up = ro;
+    while (up != null) {
+      if (up is RenderOpacity && up.opacity == 0) return false;
+      if (up is RenderAnimatedOpacity && up.opacity.value == 0) return false;
+      up = up.parent as RenderObject?;
+    }
+    final box = ro as RenderBox;
+    return (box.localToGlobal(Offset.zero) & box.size).overlaps(Offset.zero & (view.physicalSize / view.devicePixelRatio));
+  }
+  void scanScreen() {
+    if (covered()) return;
+    final timer = Stopwatch()..start();
+    final found = <String, List<String>>{};
+    var nodes = 0;
+    var cut = false;
+    void visit(Element e, String route) {
+      if (cut) return;
+      nodes++;
+      if (nodes > 6000 || (nodes % 64 == 0 && timer.elapsedMicroseconds > 8000)) { cut = true; return; }
+      var here = route;
+      if (e is StatefulElement && e.widget.runtimeType.toString().startsWith('_ModalScope')) {
+        try { here = (e.widget as dynamic).route.settings.name ?? route; } catch (_) {}
+      }
+      if (e is RenderObjectElement) {
+        final ro = e.renderObject;
+        if (ro is RenderParagraph) {
+          final text = ro.text.toPlainText().trim();
+          if (text.length <= 200 && (errorWording.hasMatch(text) || errorRaw.hasMatch(text)) && onScreen(ro)) found[text.replaceAll(RegExp(r"[0-9]+"), '#')] = [text, here];
+        }
+      }
+      e.debugVisitOnstageChildren((c) => visit(c, here));
+    }
+    final root = b.rootElement;
+    if (root != null) visit(root, '');
+    var posted = 0;
+    for (final entry in found.entries) {
+      if (shownErrors.contains(entry.key) || posted >= 3) continue;
+      posted++;
+      b.postEvent('glint.error', {'source': 'screen', 'summary': entry.value[0], 'route': entry.value[1]});
+    }
+    shownErrors = cut ? {...shownErrors, ...found.keys} : found.keys.toSet();
+    final slower = scanEvery * 2 > 8000 ? 8000 : scanEvery * 2;
+    scanEvery = timer.elapsedMicroseconds > 4000 ? slower : 1000;
+  }
+  void armScan(int ms) {
+    if (scanArmed) return;
+    scanArmed = true;
+    Future<void>.delayed(Duration(milliseconds: ms), () {
+      scanArmed = false;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final due = lastScanAt + scanEvery - now;
+      if (due > 0) { armScan(due); return; }
+      lastScanAt = now;
+      try { scanScreen(); } catch (_) {}
+    });
+  }
+  b.addPersistentFrameCallback((_) => armScan(300));
+  armScan(1500);
   var lastReportedError;
   String clipped(String s, int n) => s.length > n ? s.substring(0, n) : s;
   void reportFlutterError(FlutterErrorDetails d) {

@@ -45,7 +45,7 @@ class AttachTool extends GlintTool {
   Tool get definition => Tool(
         name: 'attach',
         description:
-            'Connect to a running Flutter debug app; call once first. All args optional: with none, glint finds the app, its platform and the exact device it runs on. A `device` that does not host the app is refused. With nothing running it lists earlier launches to start from. The reply carries device and app identity, hardwareButtons, screen and the input setup. Attaching a second app pools it; re-attaching by `app` or `device` switches instantly. A Flutter attach reports new app errors in every reply and starts watch "auto".',
+            'Connect to a running Flutter debug app; call once first. All args optional: with none, glint finds the app, its platform and the exact device it runs on. A `device` that does not host the app is refused. With nothing running it lists earlier launches to start from. The reply carries device and app identity, hardwareButtons, screen and the input setup. Attaching a second app pools it; re-attaching by `app` or `device` switches instantly. A Flutter attach reports new app errors, and error text shown on screen, in every reply and starts watch "auto".',
         inputSchema: ObjectSchema(
           properties: {
             'app': Schema.string(

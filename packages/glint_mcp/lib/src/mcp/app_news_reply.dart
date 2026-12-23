@@ -85,8 +85,8 @@ StructuredResponse addAppNews(
 }
 
 List<NewsError> _listed(List<NewsError> errors) {
-  final shown = errors.where((e) => !e.repeat && e.kind != 'image').take(_maxListed);
-  return [...shown, ...errors.where((e) => e.repeat || e.kind == 'image')];
+  final shown = errors.where((e) => !e.repeat && e.kind != 'image' && e.kind != 'screen').take(_maxListed);
+  return [...shown, ...errors.where((e) => e.repeat || e.kind == 'image' || e.kind == 'screen')];
 }
 
 Map<String, Object?> _json(NewsError e) => {
@@ -101,11 +101,12 @@ Map<String, Object?> _json(NewsError e) => {
 String _describe(List<NewsError> errors, int more) {
   final fresh = [
     for (final e in errors)
-      if (!e.repeat && e.kind != 'image') e
+      if (!e.repeat && e.kind != 'image' && e.kind != 'screen') e
   ];
   final images = errors.where((e) => !e.repeat && e.kind == 'image').length;
   final repeats = errors.where((e) => e.repeat);
   final parts = [
+    for (final e in errors.where((e) => e.kind == 'screen').take(_maxListed)) _clip(e.summary),
     if (fresh.isNotEmpty)
       '${fresh.length + more} error${fresh.length + more == 1 ? '' : 's'}: ${[
         for (final e in fresh.take(_maxListed))
