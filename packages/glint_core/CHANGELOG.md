@@ -4,6 +4,8 @@ Versions follow semver; before 1.0 a minor bump may break things.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-23
+
 - Adds `WarpClient` and `WarpRule` to mock dart:io HTTP inside a running debug app.
 
 ## [0.2.0] - 2026-11-08
