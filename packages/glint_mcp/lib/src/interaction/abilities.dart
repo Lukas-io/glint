@@ -47,7 +47,7 @@ const iphoneAbilities = DeviceAbilities({
   ),
   Ability.media: (
     reason: 'a phone has no simctl or adb to seed photos or set media permissions',
-    instead: 'media op:pick still chooses in the open photo picker'
+    instead: 'choose in the open photo picker with get_scene and tap'
   ),
   Ability.locationPermission: (
     reason: 'devicectl has no privacy setting; only the person holding the phone can change it',

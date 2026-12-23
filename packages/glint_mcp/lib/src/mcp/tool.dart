@@ -330,6 +330,8 @@ abstract class GlintTool {
             );
     } on ProcessTimeoutError catch (e) {
       response = StructuredResponse.backendError('${definition.name}: ${e.phase} timed out', e);
+    } on OcrPreparing catch (e) {
+      response = StructuredResponse.backendError('${definition.name}: text recognition is still being prepared', e);
     } on CallAbandoned {
       response = StructuredResponse.error(
         summary: '${definition.name} was cancelled at its time ceiling',

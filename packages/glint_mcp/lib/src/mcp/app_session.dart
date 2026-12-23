@@ -856,14 +856,22 @@ class AppSession {
     final reader = nativeReader;
     if (reader == null) return null;
     try {
-      final scene = await (reader is OcrNativeReader && shot != null ? reader.readFrom(shot) : reader.readSnapshot())
-          .timeout(surfaceReadTimeout);
+      final scene = reader is OcrNativeReader
+          ? await _readOcrSurface(reader, shot)
+          : await reader.readSnapshot().timeout(surfaceReadTimeout);
       if (scene.root.glintId == '_native_surface') return null;
       final surface = classifySurface(scene, owner: nativeSurfaceName);
       return surface.hasContent || surface.owner != null ? surface : null;
     } on Object {
       return null;
     }
+  }
+
+  /// Reads an iPhone surface, stopping the recognition it started when the read outlives its budget.
+  Future<Scene> _readOcrSurface(OcrNativeReader reader, String? shot) async {
+    final path = shot ?? await reader.capture().timeout(surfaceReadTimeout);
+    if (path == null) return reader.readSnapshot().timeout(surfaceReadTimeout);
+    return CallProgress.timeboxed(surfaceReadTimeout, () => reader.readFrom(path));
   }
 
   /// The lifecycle when the app is not resumed, so a read that waits on frames cannot finish; null when it is resumed or unknown.

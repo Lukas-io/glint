@@ -129,6 +129,8 @@ class DiscoveryResult {
           if (p.idle) p.toDevice()
       ];
 
+  String? phoneOsVersion(String udid) => phones.where((p) => p.udid == udid).firstOrNull?.osVersion;
+
   /// The UDID of the phone [query] names by UDID, CoreDevice identifier or device name, unless a booted device has that id.
   String? phoneUdid(String? query) {
     if (query == null || devices.any((d) => !d.physical && d.id == query)) return null;
@@ -759,7 +761,7 @@ List<KnownPhone> parseIPhones(String json) {
   if (devices is! List) return const [];
   return [
     for (final d in devices.whereType<Map>())
-      if ((d['hardwareProperties'] as Map?)?['reality'] == 'physical' &&
+      if ((d['hardwareProperties'] as Map?)?['reality'] != 'simulated' &&
           (d['hardwareProperties'] as Map?)?['platform'] == 'iOS' &&
           (d['hardwareProperties'] as Map?)?['udid'] is String)
         KnownPhone(

@@ -333,6 +333,10 @@ class AttachTool extends GlintTool {
           (mode == null || mode == 'auto' || (mode == 'device') == pooled.deviceMode)) {
         final change = _backendChange(pooled, args);
         if (change == null) {
+          if (pooled.deviceMode && pooled.device is IosDevice) {
+            final woken = await _wakePhone(pooled.device.id, _progressSink(session, request));
+            if (woken.error != null) return woken.error!;
+          }
           session.activate(pooled);
           return _switched(session, pooled, returnScene: returnScene);
         }
@@ -411,7 +415,8 @@ class AttachTool extends GlintTool {
           platform: platform,
           notes: launchNotes,
           signingTeam: args['signingTeam'] as String?,
-          onProgress: onProgress);
+          onProgress: onProgress,
+          osVersion: scan.phoneOsVersion(deviceArg));
       if (r.error != null) return r.error!;
       vmUri = r.vmUri!;
       launchedDeviceId = deviceArg;
@@ -586,6 +591,7 @@ class AttachTool extends GlintTool {
               nextSteps: const ['on a physical iPhone pick where gestures go with input: auto | app | device'],
             );
           }
+          unawaited(warmUpOcr());
           final route = requestedRoute ?? (iosInput == 'dtuhid' ? InputRoute.device : InputRoute.auto);
           device = IosDevice(
               udid: deviceId, logicalWidth: vp.w, logicalHeight: vp.h, devicePixelRatio: vp.dpr, route: route);
@@ -1366,6 +1372,7 @@ class AttachTool extends GlintTool {
             nextSteps: DeviceHidFailure.missing.nextSteps,
           );
         }
+        unawaited(warmUpOcr());
         device = IosDevice(
           udid: target.id,
           logicalWidth: shot.width!.toDouble(),
@@ -1504,14 +1511,17 @@ class AttachTool extends GlintTool {
     );
   }
 
+  static const _firstTunnelIos = 17;
+
   /// Wakes an idle iPhone; the transport it answered on, or the reply saying why it cannot be driven.
-  Future<({String? transport, StructuredResponse? error})> _wakePhone(
+  Future<({String? transport, String? why, StructuredResponse? error})> _wakePhone(
       String udid, void Function(int, String?)? onProgress) async {
     onProgress?.call(0, 'waking the iPhone $udid');
     final woken = await wakePhone(udid);
     final problem = woken.problem;
     return (
       transport: woken.transport,
+      why: problem?.detail,
       error: problem == null
           ? null
           : StructuredResponse.error(
@@ -1699,6 +1709,7 @@ class AttachTool extends GlintTool {
     required List<String> notes,
     String? signingTeam,
     void Function(int, String?)? onProgress,
+    String? osVersion,
   }) async {
     const launcher = AppLauncher();
     final phone = platform == DevicePlatform.ios && isPhysicalIosUdid(deviceId);
@@ -1722,8 +1733,14 @@ class AttachTool extends GlintTool {
           ]
         }));
       }
-      final woken = await _wakePhone(deviceId, onProgress);
-      if (woken.error != null) return failed(woken.error!);
+      final major = int.tryParse(RegExp(r'\d+').firstMatch(osVersion ?? '')?.group(0) ?? '');
+      if (major == null || major >= _firstTunnelIos) {
+        final woken = await _wakePhone(deviceId, onProgress);
+        if (woken.error case final error?) {
+          if (major != null) return failed(error);
+          notes.add('could not check the iPhone before launching (${woken.why})');
+        }
+      }
       onProgress?.call(0, 'choosing a signing team for $deviceId');
       try {
         signing = await pickSigningTeam(projectDir, deviceId, requested: signingTeam);
@@ -1750,6 +1767,7 @@ class AttachTool extends GlintTool {
       }
     }
     onProgress?.call(0, 'running flutter run');
+    if (phone) unawaited(warmUpOcr());
     final watcher = phone ? LocalNetworkPromptWatcher(deviceId) : null;
     try {
       final r = await launcher.launchApp(
@@ -2069,7 +2087,8 @@ class AttachTool extends GlintTool {
         platform: platform,
         notes: notes,
         signingTeam: signingTeam,
-        onProgress: onProgress);
+        onProgress: onProgress,
+        osVersion: scan.phoneOsVersion(deviceId));
   }
 
   String? _inputOf(DeviceTarget device) => switch (device) {

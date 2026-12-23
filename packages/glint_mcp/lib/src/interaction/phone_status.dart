@@ -100,8 +100,13 @@ Future<({String? transport, PhoneProblem? problem})> wakePhone(String udid) asyn
     final transport = (found['connectionProperties'] as Map?)?['transportType'] as String?;
     final problem = phoneProblem(found);
     if (problem != null) return (transport: transport, problem: problem);
-    final lock = await query('lockState');
-    return (transport: transport, problem: lock.result?['passcodeRequired'] == true ? _locked : null);
+    Map<String, Object?>? lock;
+    try {
+      lock = (await query('lockState')).result;
+    } on Object {
+      lock = null;
+    }
+    return (transport: transport, problem: lock?['passcodeRequired'] == true ? _locked : null);
   } on Object catch (e) {
     return (transport: null, problem: _unreachable('$e'));
   } finally {

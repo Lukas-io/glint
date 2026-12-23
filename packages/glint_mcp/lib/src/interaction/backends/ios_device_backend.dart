@@ -48,11 +48,30 @@ class IosDeviceBackend extends InteractionBackend {
         },
       );
 
-  List<int> _point(int x, int y, int ms) => [
-        (x.clamp(0, pixelWidth) / pixelWidth * 65535).round(),
-        (y.clamp(0, pixelHeight) / pixelHeight * 65535).round(),
-        ms,
-      ];
+  String? _turned;
+
+  List<int> _point(int x, int y, int ms) {
+    if (_turned case final now?) {
+      throw BackendFailure(
+          GlintErrorKind.unsupportedBackendAction,
+          'the iPhone screen turned since attach (the last capture is $now, attach measured '
+          '${pixelWidth.round()}x${pixelHeight.round()}), so a touch would land in the wrong place; nothing was sent',
+          nextSteps: const ['turn the phone back to the way it was at attach, then get_scene and retry']);
+    }
+    return [
+      (x.clamp(0, pixelWidth) / pixelWidth * 65535).round(),
+      (y.clamp(0, pixelHeight) / pixelHeight * 65535).round(),
+      ms,
+    ];
+  }
+
+  ScreenshotResult _noteOrientation(ScreenshotResult shot) {
+    final width = shot.width, height = shot.height;
+    if (width != null && height != null) {
+      _turned = (width > height) == (pixelWidth > pixelHeight) ? null : '${width}x$height';
+    }
+    return shot;
+  }
 
   Future<void> _call(Map<String, Object?> request, {int extraMs = 0}) async {
     try {
@@ -227,7 +246,7 @@ class IosDeviceBackend extends InteractionBackend {
     try {
       await hid.call({'cmd': 'screenshot', 'path': path}, timeout: const Duration(seconds: 10));
       final size = pngSize(path);
-      if (size != null) return ScreenshotResult(path: path, width: size.$1, height: size.$2);
+      if (size != null) return _noteOrientation(ScreenshotResult(path: path, width: size.$1, height: size.$2));
     } on DeviceHidError {
       // devicectl below still works without the helper
     }
@@ -248,7 +267,7 @@ class IosDeviceBackend extends InteractionBackend {
       return ScreenshotResult(error: 'devicectl could not capture the screen: ${'${r.stderr}'.trim()}');
     }
     final size = pngSize(path);
-    return ScreenshotResult(path: path, width: size?.$1, height: size?.$2);
+    return _noteOrientation(ScreenshotResult(path: path, width: size?.$1, height: size?.$2));
   }
 }
 
