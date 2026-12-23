@@ -142,6 +142,8 @@ class RecordTool extends GlintTool {
       final ScreenRecording recording;
       try {
         recording = await session.backend.startRecording('${dir.path}/video.mp4');
+      } on BackendFailure catch (e) {
+        return StructuredResponse.backendError('could not start recording', e);
       } on BackendToolError catch (e) {
         return StructuredResponse.error(
           summary: 'could not start recording',
@@ -173,6 +175,9 @@ class RecordTool extends GlintTool {
         stopRequestedAt = DateTime.now();
         try {
           video = await recording.stop();
+        } on BackendFailure catch (e) {
+          app.activeRecording = null;
+          return StructuredResponse.backendError('the recording produced no finished video', e);
         } on BackendToolError catch (e) {
           app.activeRecording = null;
           return StructuredResponse.error(

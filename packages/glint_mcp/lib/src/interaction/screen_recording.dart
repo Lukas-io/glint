@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:glint_core/glint_core.dart';
+
 import 'backend.dart';
 import 'bounded_process.dart';
+import 'result.dart';
 
 /// A running display recording; [stop] finalises it and returns the local video path.
 abstract class ScreenRecording {
@@ -12,9 +15,11 @@ abstract class ScreenRecording {
 
 /// Records an iOS simulator display via `xcrun simctl io <udid> recordVideo`.
 class SimctlRecording implements ScreenRecording {
-  SimctlRecording._(this._process, this.path, this.startedAt, this._label);
+  SimctlRecording._(this._process, this._udid, this._purpose, this.path, this.startedAt, this._label);
 
   final Process _process;
+  final String _udid;
+  final String _purpose;
   final String path;
   @override
   final DateTime startedAt;
@@ -41,6 +46,29 @@ exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
   /// How long [stop] waits before it reports the recorder as still writing.
   static const stopLimit = Duration(seconds: 30);
 
+  /// Simulators whose recorder outlived its stop, by udid.
+  static final Set<String> _stuck = {};
+
+  static BackendFailure _busy(String udid) => BackendFailure(
+        GlintErrorKind.deviceBusy,
+        'the last recorder on simulator $udid has not finished writing its video, so no new recording can start',
+        nextSteps: [
+          'wait a minute, then record again',
+          'or shutdown_sim, then attach device:"$udid" to boot it again, then record',
+        ],
+      );
+
+  /// Whether [udid] refuses new recordings until its last recorder exits.
+  static bool isStuck(String udid) => _stuck.contains(udid);
+
+  /// Leaves [process] to finish by itself, so a later record or detach does not wait on it.
+  static void _giveUp(String udid, Process process, String purpose) {
+    _stuck.add(udid);
+    unawaited(process.exitCode.whenComplete(() => _stuck.remove(udid)));
+    ProcessRegistry.instance.release(purpose, device: udid, only: process);
+    unawaited(killProcessTree(process));
+  }
+
   /// The command that records [udid] into [path].
   static List<String> command(String udid, String path) =>
       ['-e', _wrapper, '--', 'xcrun', 'simctl', 'io', udid, 'recordVideo', '--codec=h264', '--force', path];
@@ -52,6 +80,7 @@ exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
     Duration startTimeout = const Duration(seconds: 5),
     String purpose = 'screen-recording',
   }) async {
+    if (_stuck.contains(udid)) throw _busy(udid);
     final proc = await startHelper(purpose, '/usr/bin/perl', command(udid, path),
         device: udid,
         owner: 'sim:$udid',
@@ -80,7 +109,7 @@ exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
     try {
       t0 = await started.future.timeout(startTimeout);
     } on TimeoutException {
-      unawaited(killProcessTree(proc));
+      _giveUp(udid, proc, purpose);
       throw BackendToolError(
         backend: 'ios-sim($udid)',
         command: 'simctl io recordVideo',
@@ -89,7 +118,7 @@ exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
             '${startTimeout.inSeconds}s: ${err.toString().trim()}',
       );
     }
-    return SimctlRecording._(proc, path, t0, 'ios-sim($udid)');
+    return SimctlRecording._(proc, udid, purpose, path, t0, 'ios-sim($udid)');
   }
 
   /// Completes when the recorder process ends, asked or not.
@@ -101,12 +130,8 @@ exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
     try {
       await _process.exitCode.timeout(stopLimit);
     } on TimeoutException {
-      throw BackendToolError(
-        backend: _label,
-        command: 'simctl io recordVideo (stop)',
-        exitCode: -1,
-        stderr: 'the recorder is still writing $path after ${stopLimit.inSeconds} s; it is left to finish',
-      );
+      _giveUp(_udid, _process, _purpose);
+      throw _busy(_udid);
     }
     final video = File(path);
     if (!video.existsSync() || video.lengthSync() == 0) {

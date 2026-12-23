@@ -157,11 +157,7 @@ class RunRecorder {
       final error = await rec.locked(() => _startSegment(rec));
       if (error != null) {
         _devices.remove(app.id);
-        return RunStatus.off(
-          error,
-          errorKind: 'backendToolError',
-          instead: 'stop other screen recordings of this simulator, then attach record:true',
-        );
+        return notStarted(app.id, error);
       }
       rec.watchdog = Timer.periodic(_tick, (_) => _watch(rec));
       final device = app.device as IosSimulator;
@@ -180,6 +176,19 @@ class RunRecorder {
       );
     }
   }
+
+  /// Why a recorder on [deviceId] did not start, with what to do about it.
+  static RunStatus notStarted(String deviceId, String error) => SimctlRecording.isStuck(deviceId)
+      ? RunStatus.off(
+          error,
+          errorKind: 'deviceBusy',
+          instead: 'wait a minute, or shutdown_sim and attach device:"$deviceId", then attach record:true',
+        )
+      : RunStatus.off(
+          error,
+          errorKind: 'backendToolError',
+          instead: 'stop other screen recordings of this simulator, then attach record:true',
+        );
 
   RunStatus? _refusal(AppSession app) {
     if (app.observeOnly) {
@@ -484,6 +493,8 @@ class RunRecorder {
       return null;
     } on BackendToolError catch (e) {
       return e.stderr.isEmpty ? 'simctl could not record' : redactSecrets(e.stderr);
+    } on BackendFailure catch (e) {
+      return e.detail;
     } on Object catch (e) {
       return redactSecrets('$e');
     }
@@ -503,11 +514,9 @@ class RunRecorder {
     if (died) rec.flow.incomplete ??= 'the recorder stopped early (device shut down or gone)';
     try {
       await Zone.root.run(live.recording.stop);
-    } on Object {
-      if (!await _finishedLate(live)) {
-        rec.flow.incomplete ??= 'a recording was lost';
-        rec.flow.segments.remove(live.segment);
-      }
+    } on Object catch (e) {
+      rec.flow.incomplete ??= e is BackendFailure ? '${e.detail} (${live.segment.path})' : 'a recording was lost';
+      rec.flow.segments.remove(live.segment);
     }
     if (why != null) {
       _add(
@@ -517,16 +526,6 @@ class RunRecorder {
     }
     _noteErrors(rec);
     _save(rec);
-  }
-
-  /// Waits out a recorder that outlived the stop limit, so its file is not dropped half written.
-  static Future<bool> _finishedLate(_Live live) async {
-    try {
-      await live.recording.exited.timeout(HelperStop.finalise.grace);
-    } on TimeoutException {
-      return false;
-    }
-    return _length(live.segment.path) > 0;
   }
 
   void _watch(_DeviceRecorder rec) {

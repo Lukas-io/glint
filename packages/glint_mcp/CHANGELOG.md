@@ -7,6 +7,8 @@ Versions follow semver; before 1.0 a minor bump may break things.
 - Fixes simulator recordings left unplayable when glint exits or a call is cancelled.
 - Fixes a killed glint leaving the simulator recorder running.
 - Fixes typed text showing up in errors, the action log, issue drafts and runner logs.
+- Fixes field values read from the screen showing up in the action log and issue drafts.
+- Fixes `record` and `detach` waiting on a recorder that would not stop.
 - Adds one short video per test flow with `attach record:true` on iOS simulators. (#338)
 
 ## [0.7.1] - 2026-11-08

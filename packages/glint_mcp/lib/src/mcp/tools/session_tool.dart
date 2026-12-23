@@ -136,12 +136,7 @@ class SessionTool extends GlintTool {
           warnings: [if (failed != null) 'this flow is not being recorded yet: $failed'],
           data: {
             'session': s.toJson(),
-            if (failed != null)
-              'recording': RunStatus.off(
-                failed,
-                errorKind: 'backendToolError',
-                instead: 'run a step and check `session`, or attach record:true again',
-              ).toJson(),
+            if (failed != null) 'recording': RunRecorder.notStarted(session.active?.id ?? '', failed).toJson(),
             if (flow.clips.isNotEmpty) 'clips': [for (final c in flow.clips) c.toJson()],
           },
         );
