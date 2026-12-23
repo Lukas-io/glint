@@ -65,14 +65,14 @@ Future<void> _runMain(List<String> args) async {
   }
   const worksWithoutStorage = {'install', 'update', 'setup', '--help', '-h'};
   if (!worksWithoutStorage.contains(args.firstOrNull) && !ensureSqlite()) {
-    final reason = await handOffForSqlite(args);
-    io.stderr.writeln('glint_network: SQLite could not be loaded ($reason).');
     final isSubcommand = !(args.firstOrNull?.startsWith('-') ?? true);
+    final reason = await handOffForSqlite(args, serving: !isSubcommand);
+    io.stderr.writeln('glint_network: SQLite could not be loaded ($reason).');
     if (isSubcommand) {
       io.exitCode = 70;
       return;
     }
-    StorageUnavailableServer.stdio(reason: reason);
+    StorageUnavailableServer.stdio(reason: reason, build: storageBuildStatus);
     return;
   }
 
