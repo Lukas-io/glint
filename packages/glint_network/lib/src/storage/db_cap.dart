@@ -85,7 +85,7 @@ class DbCapManager {
     };
 
     var evicted = _dao.transaction(() => _evictRows(cap, protected));
-    if (evicted.heldBack && _dao.dbUsedBytes() > cap) {
+    if (evicted.heldBack && _dao.dbUsedBytes() > cap && _attachedFits(cap, protected)) {
       final more = _dao.transaction(() => _evictRows(cap, protected, keepReserve: false));
       evicted = (
         bodies: evicted.bodies + more.bodies,
@@ -111,7 +111,7 @@ class DbCapManager {
       sessionsDropped = dropped.length;
       if (sessionsDropped > 0) compact();
     }
-    if (_dao.dbUsedBytes() > cap) {
+    if (_dao.dbUsedBytes() > cap && _attachedFits(cap, protected)) {
       final more = _evictAnything(cap, protected);
       evicted = (
         bodies: evicted.bodies + more.bodies,
@@ -196,6 +196,18 @@ class DbCapManager {
   /// Bytes a kind over its [limit] should lose; unattached history keeps a quarter of the limit unless the cap cannot be met otherwise.
   static int _excess(int total, int history, int limit, {bool keepReserve = true}) =>
       total <= limit ? 0 : math.max(0, math.min(total - limit * 9 ~/ 10, history - (keepReserve ? limit ~/ 4 : 0)));
+
+  /// Whether removing history can meet the cap at all; when attached data alone is over it, history is kept.
+  bool _attachedFits(int cap, Set<int> protected) {
+    final used = _dao.usedByKind();
+    final stored = _dao.storedBodyBytes(protected);
+    final overhead = (used.bodies / math.max(1, stored.all)).clamp(1.0, 3.0);
+    final bodies = (stored.all - stored.history) * overhead;
+    final logs = used.logs - _dao.evictableLogSize(protectedSessionIds: protected).bytes;
+    final bySession = _dao.metadataBytesBySession();
+    final metadata = protected.fold<int>(0, (sum, id) => sum + (bySession[id] ?? 0));
+    return bodies + logs + metadata < cap;
+  }
 
   static bool _reserveHolds(int total, int history, int limit) =>
       total > limit && history - limit ~/ 4 < total - limit * 9 ~/ 10;
